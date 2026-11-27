@@ -1,15 +1,16 @@
 ---
 name: playcanvas-agent-bridge-cli
-description: Control an already-open PlayCanvas Editor scene or Launch page through the pcbridge CLI and Chrome extension. Use when Codex needs to inspect or modify PlayCanvas Editor targets, debug Launch runtime pages, read logs, run eval snippets, capture viewports, or manage optional pcbridge plugins without DevTools, mouse/keyboard automation, MCP, or browser console scripting.
+description: Use pcbridge to inspect or edit open PlayCanvas Editor projects, work with mirrored scenes and assets, or test PlayCanvas Launch pages through the local daemon and Chrome extension.
 ---
 
 # PlayCanvas Agent Bridge CLI
 
-Use `pcbridge` to automate PlayCanvas Editor and PlayCanvas Launch pages through a local daemon and Chrome extension. The CLI is the interface; this skill only tells the agent how to use it safely.
+Use the `pcbridge` CLI and the project workspace mirror to automate open PlayCanvas Editor and Launch pages.
 
 ## Quick Start
 
-Check local setup:
+For first-time setup, follow the [repository installation guide](https://github.com/Q-My99/playcanvas-agent-bridge-cli#install)
+on the machine running Chrome. Check the bridge before choosing a target.
 
 ```bash
 pcbridge doctor
@@ -31,13 +32,9 @@ The directory where `pcbridge daemon start` runs is the default workspace root; 
 <directory>` to switch roots safely, and `pcbridge daemon stop` to stop the authenticated daemon.
 Each connected Editor project is mirrored into `<projectId>-<projectName>/` below that directory.
 
-If no target appears, tell the user to run `pcbridge install-extension`, load the printed directory in `chrome://extensions`, then refresh the PlayCanvas Editor or Launch tab.
-
-For switching `playcanvas.com` projects to a locally served Editor build (not needed on self-hosted
-PlayCanvas), install the optional official `local-frontend` plugin (`pcbridge plugin add
-local-frontend`), download/update builds with `pcbridge plugin call local-frontend install`, and
-switch modes from the Editor's **Local Frontend** toolbar popover or `pcbridge plugin call
-local-frontend mode --target editor:<sceneId> --params '{"mode":"local"}'`.
+If no target appears, check that the generated Chrome extension is loaded and the intended
+PlayCanvas tab has been refreshed. For custom hosts, grant site access through the extension
+popup on the Editor and Launch hosts separately.
 
 ## Updating pcbridge
 
@@ -61,9 +58,9 @@ pcbridge plugin update --all               # hot-update all outdated installed p
 2. Official plugins track the remote `plugins/index.json` catalog on GitHub independently of CLI
    releases. `pcbridge plugin list --refresh` shows `version`, `latestVersion`, `updateAvailable`,
    and `compatible`.
-3. When `local-frontend` is installed and enabled, update the published Editor frontend release via
-   `pcbridge plugin call local-frontend update` (or **Install / Update Latest** in the Editor
-   toolbar popover), then refresh the `playcanvas.com` Editor tab.
+
+After a manual CLI upgrade, run `pcbridge install-skill --refresh-installed` to refresh shared
+and agent-specific copies. Start a new agent session if it has already loaded a prior copy.
 
 Do not claim an update is complete until required Chrome reload, page refresh, and daemon restart
 steps have been acknowledged or verified.
@@ -129,11 +126,18 @@ Only collision paths gain `.__pc_<type>_<assetId>`. The catalog is managed by pc
 to request remote asset operations. Confirmed remote deletions are quarantined under
 `tmp/trash/remote/`; `tmp/conflicts/` is reserved for divergent local and remote contents.
 
-Optional features ship as plugins that each user adds and enables. Run `pcbridge plugin list` to
-see installed plugins, their actions, and the official plugins available to add; call an action with
-`pcbridge plugin call <id> <action> --target editor:<sceneId> --params '<json>'`. The extension
-popup **Plugins** tab manages the same list. To create or change a plugin, use the
-`pcbridge-plugin-authoring` skill.
+## Optional plugins
+
+Run `pcbridge plugin list --refresh` to discover official plugins and
+`pcbridge plugin info <id>` to inspect an installed plugin's actions and state. Manage plugins
+in the Chrome extension's **Plugins** tab or with `pcbridge help plugin`. Use the
+`pcbridge-plugin-authoring` skill when creating or editing a plugin.
+
+For a local Editor frontend on `playcanvas.com`, add `local-frontend` with `pcbridge plugin add
+local-frontend`. In the Editor toolbar, use **Local Frontend** to install or update the build and
+switch modes. For CLI use, call `pcbridge plugin call local-frontend install`, then
+`pcbridge plugin call local-frontend mode --target editor:<sceneId> --params '{"mode":"local"}'`.
+The published frontend build updates separately from the plugin package.
 
 ## TinyApp Architecture, Packaging, and Runtime Constraints
 
@@ -157,7 +161,9 @@ loaded dynamically at runtime by `tiny-runtime` (`TinyLuncher` / `TinyLoader` / 
 
 Choose the packaging path that matches the target Editor:
 
-1. **Self-hosted Editor backend (`pcbridge tinyapp ...` / `editor.api.globals.tinyapps`) — preferred on self-hosted servers**:
+1. **Self-hosted Editor backend.** Start with `pcbridge tinyapp status --target editor:<sceneId>`
+   and check `supported` and `service.enabled`. Use the `pcbridge tinyapp` commands to publish
+   through the backend's storage settings.
    The backend publishes to `<projectId>/<templateAssetId>-<templateName>-v<version>/tinyapp.json`.
    Uses server-configured OSS/COS + CDN (`TINYAPP_S3_*`) without local S3 keys, uploads directly
    from the backend without browser download/re-upload, reuses unchanged nested child TinyApps by
@@ -165,19 +171,21 @@ Choose the packaging path that matches the target Editor:
    `/project/<id>/tinyapps` even after project deletion), and physically deletes OSS/COS objects
    when a version is deleted:
    ```bash
-   pcbridge tinyapp status --target editor:<sceneId>
    pcbridge tinyapp inspect --target editor:<sceneId> --template <template_asset_id>
    pcbridge tinyapp build --target editor:<sceneId> --template <template_asset_id> --label "v1 release" --wait
    pcbridge tinyapp list --target editor:<sceneId> --template <template_asset_id>
    pcbridge tinyapp get --target editor:<sceneId> --build <build_id>
    pcbridge tinyapp delete --target editor:<sceneId> --build <build_id> [--force]
    ```
+   If a build is still running after a wait timeout, check the returned build ID with `tinyapp get`
+   or `tinyapp wait` before submitting another build.
    Inside `pcbridge eval`, `editor.api.globals.tinyapps` (and `asset.inspectTinyApp()`,
    `asset.buildTinyApp()`, `asset.listTinyAppBuilds()`, `asset.downloadTinyAppArchive()`) exposes
    the same operations.
-2. **Local plugin (`tinyapp-builder`, `pcbridge plugin add tinyapp-builder`)**:
-   Use on official `playcanvas.com` or when publishing to a user-managed S3/OSS/COS bucket via
-   project/workspace `.env` (never read or expose `.env` credentials):
+2. **Local plugin.** Use `pcbridge plugin add tinyapp-builder` for `playcanvas.com` or when the
+   user manages an S3-compatible bucket. Configure `PCBRIDGE_S3_*` in a private `.env` at the workspace
+   root or in the mirrored project. Project values take precedence. Select a Template Asset and
+   use **pcbridge Tiny Builder** in Attributes, or run these commands with its ID.
    ```bash
    pcbridge plugin call tinyapp-builder start --target editor:<sceneId> --params '{"templateAssetId":"<id>"}'
    pcbridge plugin call tinyapp-builder status --params '{"jobId":"<jobId>"}'

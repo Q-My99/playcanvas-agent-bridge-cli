@@ -72,6 +72,8 @@ import {
   executeOneClickUpdate,
   formatHumanUpdateHint,
   getUpdateReport,
+  installedSkillPath,
+  LEGACY_SKILL_AGENTS,
   recordInstalledSkills,
   type InstalledSkillTarget,
 } from "./updates.js";
@@ -1023,22 +1025,17 @@ async function installSkill(args: Args): Promise<Envelope> {
   const installed: JsonValue[] = [];
 
   async function installOneTarget(targetItem: InstalledSkillTarget): Promise<void> {
-    const { agent: item, customParent } = targetItem;
+    const { agent } = targetItem;
     for (const skill of ["playcanvas-agent-bridge-cli", "pcbridge-plugin-authoring"]) {
-      if (item === "codex" || item === "claude") {
-        const parent = customParent || (item === "codex"
-          ? join(process.env.CODEX_HOME || join(homedir(), ".codex"), "skills")
-          : join(homedir(), ".claude", "skills"));
-        const target = join(parent, skill);
-        await copyDir(join(root, "skills", item, skill), target, { clean: true });
-        installed.push({ agent: item, path: target });
+      const path = installedSkillPath(targetItem, skill);
+      const source = join(root, "skills", agent === "shared" ? "codex" : agent, basename(path));
+      if (agent === "cursor" || agent === "windsurf") {
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, await readFile(source));
       } else {
-        const file = `${skill}.${item === "cursor" ? "mdc" : "md"}`;
-        const target = join(customParent || join(homedir(), `.${item}`, "rules"), file);
-        await mkdir(dirname(target), { recursive: true });
-        await writeFile(target, await readFile(join(root, "skills", item, file)));
-        installed.push({ agent: item, path: target });
+        await copyDir(source, path, { clean: true });
       }
+      installed.push({ agent, path });
     }
   }
 
@@ -1053,9 +1050,9 @@ async function installSkill(args: Args): Promise<Envelope> {
     return ok(installed as JsonValue);
   }
 
-  const agent = flagString(args, "agent", "codex") || "codex";
-  const supportedAgents = new Set(["codex", "claude", "cursor", "windsurf"]);
-  if (agent !== "all" && !supportedAgents.has(agent)) {
+  const agent = flagString(args, "agent");
+  const legacyAgent = LEGACY_SKILL_AGENTS.find((item) => item === agent);
+  if (agent && agent !== "all" && !legacyAgent) {
     return fail(
       "UNKNOWN_AGENT",
       `Unsupported agent: ${agent}. Use codex, claude, cursor, windsurf, or all.`,
@@ -1069,13 +1066,12 @@ async function installSkill(args: Args): Promise<Envelope> {
   if (customPath && agent === "all") {
     return fail(
       "INVALID_REQUEST",
-      "install-skill --path requires one explicit agent, not --agent all.",
+      "install-skill --path cannot be combined with --agent all.",
     );
   }
   const customParent = customPath ? resolve(customPath) : null;
-  const agents = (agent === "all"
-    ? ["codex", "claude", "cursor", "windsurf"]
-    : [agent]) as Array<InstalledSkillTarget["agent"]>;
+  const agents: readonly InstalledSkillTarget["agent"][] =
+    agent === "all" ? LEGACY_SKILL_AGENTS : [legacyAgent ?? "shared"];
   const targets: InstalledSkillTarget[] = agents.map((item) => ({
     agent: item,
     customParent,
@@ -2278,8 +2274,10 @@ function help(group = "overview"): Envelope {
       "pcbridge update [--check] [--plugins] [--no-reload-tabs]",
       "pcbridge update status [--refresh]",
       "pcbridge install-extension",
-      "pcbridge install-skill --agent codex|claude|cursor|windsurf|all [--path <parent_directory>]",
-      "--path is allowed only with one agent and appends the standard skill/rule name.",
+      "pcbridge install-skill [--agent codex|claude|cursor|windsurf|all] [--path <parent_directory>]",
+      "Installs both skills to ~/.agents/skills by default. Use --agent claude for Claude Code.",
+      "--path sets the parent directory and cannot be combined with --agent all.",
+      "pcbridge install-skill --refresh-installed",
       "pcbridge daemon start [--workspace <directory>]",
       "pcbridge daemon restart [--workspace <directory>]",
       "pcbridge daemon stop",

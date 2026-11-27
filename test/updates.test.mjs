@@ -190,7 +190,7 @@ test("update status, meta.updates, and one-click pcbridge update converge CLI, s
 
   // Install initial skill into custom directory so update refreshes it
   const skillInstall = await runCli(
-    ["install-skill", "--agent", "codex", "--path", customSkillsDir],
+    ["install-skill", "--path", customSkillsDir],
     { cwd: root, env: baseEnv },
   );
   assert.equal(skillInstall.status, 0, skillInstall.stderr);

@@ -1,10 +1,6 @@
 # playcanvas-agent-bridge-cli
 
-场景管理：`scene list`、`scene create --name <名称>`、`scene open --id <ID>` 使用所选 Editor 的项目；打开操作会等待目标场景加载。`asset upload` 自动将 GLB/FBX/OBJ 识别为模型源资源（`scene`）。
-
-在父级 PlayCanvas 工作区中，`bun run pcbridge <命令>` 默认使用根目录 `pcbridge-workspace/`（自动创建，Git 忽略）。`bun run dev` 会自动启动当前源码的 daemon，退出时一起关闭；若 daemon 端口已被占用，先运行 `bun run pcbridge daemon stop`。插件弹窗显示插件自身版本和 daemon 版本，离线时也能确认插件版本。
-
-> 需要 Bun 1.4.0 或更新版本。在父级 monorepo 中，请于根目录执行 `bun install --frozen-lockfile`。
+[English](README.md)
 
 这是一个 CLI 优先的本地自动化桥，用来让 Codex、Claude Code、Cursor、Windsurf 等 AI 编程 agent 控制已经打开的 PlayCanvas Editor 场景和 PlayCanvas Launch 页面。
 
@@ -12,28 +8,35 @@
 
 ## 安装
 
-从 npm 安装：
+在运行 Chrome 并打开 PlayCanvas 的电脑上安装。需要 Bun 1.4.0 或更新版本。
+
+1. 从 npm 安装 CLI，并确认 `PATH` 能找到 `pcbridge`。
+
+   ```bash
+   bun add --global playcanvas-agent-bridge-cli
+   pcbridge version
+   ```
+
+2. Codex、Cursor 等读取 `~/.agents/skills` 的 Agent 执行 `pcbridge install-skill`。
+   Claude Code 执行 `pcbridge install-skill --agent claude`。命令会打印
+   `playcanvas-agent-bridge-cli` 和 `pcbridge-plugin-authoring` 的安装路径。
+3. 运行 `pcbridge install-extension`，然后[在 Chrome 中加载命令打印的目录](#安装-chrome-插件)。
+   Agent 代装时，请让用户完成 Chrome 中的操作。
+4. 在终端或常驻任务中运行 `pcbridge daemon start --workspace /path/to/my-playcanvas-workspace`，
+   保持 daemon 运行。打开或刷新 PlayCanvas Editor 或 Launch，再另开终端执行 `pcbridge doctor`
+   和 `pcbridge targets`。确认 `data.healthy` 为 `true` 且目标标签页已列出，再开始操作。
+
+npm 稳定版可能早于本 README。使用 npm 版 `0.9.1` 时，通过
+`pcbridge install-skill --agent codex --path "$HOME/.agents/skills"` 安装共享技能。
+PowerShell 也可使用 `$HOME`。运行 `pcbridge help core` 查看当前 CLI 支持的语法。
+
+要试用未发布的改动，克隆本仓库并构建，用 `bun dist/cli.js` 执行相同的命令。
+在父级 PlayCanvas 工作区中，从工作区根目录安装依赖。
 
 ```bash
-bun add --global playcanvas-agent-bridge-cli
-pcbridge install-skill --agent all
-```
-
-下文命令跟随仓库版 `0.9.1`。npm 安装的是最新稳定版本；测试尚未发布的改动时请使用
-GitHub 安装。
-
-如果要测试尚未发布的改动，也可以直接从这个 GitHub 仓库安装：
-
-```bash
-bun add --global github:Q-My99/playcanvas-agent-bridge-cli
-pcbridge install-skill --agent all
-```
-
-用 npx 一次性运行：
-
-```bash
-npx playcanvas-agent-bridge-cli doctor
-npx playcanvas-agent-bridge-cli install-skill --agent all
+bun install --frozen-lockfile
+bun run build
+bun dist/cli.js install-skill
 ```
 
 ## 更新 pcbridge 各组件
@@ -67,7 +70,7 @@ Editor / Launch 标签页（可通过 `--no-reload-tabs` 跳过标签页刷新�
 ```bash
 bun add --global playcanvas-agent-bridge-cli@latest
 pcbridge version
-pcbridge install-skill --agent all
+pcbridge install-skill --refresh-installed
 pcbridge install-extension --no-open
 pcbridge daemon restart --workspace /原来的/workspace/根目录
 ```
@@ -77,8 +80,8 @@ npm 全局安装会替换 CLI 文件，但已经运行的 daemon 仍然是内存
 daemon。它不会因为某个进程占用了配置端口就直接杀掉该进程。从不支持认证关闭的旧版本升级
 时，第一次仍需在旧 daemon 终端按 **Ctrl+C**；完成这次迁移后即可使用 restart 切换和升级。
 
-Codex、Claude、Cursor 和 Windsurf 的技能文件也是安装时复制出去的，因此需要重新执行
-`install-skill`；如果当前 Agent 任务已经加载了旧技能，请新建一个任务或会话再使用新技能。
+`install-skill --refresh-installed` 会刷新已安装的共享技能、旧版技能以及 pcbridge 记录的自定义路径。
+首次安装到共享目录时执行 `pcbridge install-skill`。如果 Agent 已加载过旧技能，请开启新会话。
 
 ### 更新 Chrome 插件
 
@@ -129,34 +132,6 @@ pcbridge install-extension
 
 注意：生成目录里的 `config.json` 包含本地 session token。请加载 `~/.pcbridge/extension`，不要直接加载仓库里的原始 `extension/` 目录。
 
-## 可选官方插件：本地 Editor 前端（`playcanvas.com`）
-
-自托管 PlayCanvas 服务直接托管你自己的 Editor 前端，不需要本地前端切换功能；访问官方
-`https://playcanvas.com/editor/...` 且需要切换为本地托管前端时，可在浏览器扩展弹窗 **Plugins**
-标签页一键安装，或通过 CLI 安装启用官方插件 `local-frontend`：
-
-```bash
-pcbridge plugin add local-frontend
-pcbridge plugin call local-frontend install
-pcbridge plugin call local-frontend status
-```
-
-启用 `local-frontend` 且 daemon 运行时，插件会在 `http://127.0.0.1:3487` 提供当前激活的构建，并
-仅在官方 `playcanvas.com` 的 Editor 页面左侧工具栏注入 **Local Frontend** 按钮（访问自托管站点时
-不做任何注入或跳转）。可通过工具栏面板或 CLI 切换项目的本地/官方前端模式并更新前端版本：
-
-```bash
-pcbridge plugin call local-frontend update
-pcbridge plugin call local-frontend list
-pcbridge plugin call local-frontend use --params '{"release":"playcanvas-editor-v2.28.1-r4"}'
-pcbridge plugin call local-frontend remove --params '{"release":"playcanvas-editor-v2.28.1-r1"}'
-pcbridge plugin call local-frontend mode --target editor:<sceneId> --params '{"mode":"local"}'
-pcbridge plugin disable local-frontend
-```
-
-下载的前端构建保存在 `~/.pcbridge/frontends/`。禁用或移除 `local-frontend` 插件会立即释放
-`localhost:3487` 端口并移除页面工具栏按钮。
-
 ## 启动桥接
 
 可以使用当前目录作为 workspace 根目录，也可以显式指定目录：
@@ -178,6 +153,9 @@ pcbridge daemon stop
 `daemon restart` 和 `daemon stop` 都会先校验带 token 的 `/health` 响应。token 不匹配或端口上
 不是 pcbridge 服务时，命令会报错且不会终止占用端口的进程。`start` 和 `restart` 都以前台
 方式运行，日志仍然直接显示在终端中，也仍然可以使用 **Ctrl+C** 停止。
+
+`pcbridge doctor` 会区分 daemon 未监听（`DAEMON_NOT_LISTENING`）和环境禁止访问本机回环地址
+（`LOOPBACK_ACCESS_DENIED`）。前一种情况启动 daemon，后一种情况需要给客户端访问 `127.0.0.1` 的权限。
 
 连接 ready 的 Editor 后，pcbridge 会自动创建 `<projectId>-<projectName>/` 工程目录：
 
@@ -265,79 +243,34 @@ pcbridge plugin call <id> <action> --target editor:<sceneId> --params '<json>'
 Editor / Launch 页面，无需刷新页面。`plugin update` 会从添加时记录的来源重新拉取。插件拥有
 完整的本地和页面权限，请只添加可信来源的插件。
 
-开发插件时，先安装 Agent 技能（`pcbridge install-skill --agent all`），再使用
-`pcbridge-plugin-authoring` 技能；它定义了清单文件（`pcbridge-plugin.json`）、两端运行时 API
-和编写规则。本仓库的 `plugins/tinyapp-builder/` 是参考实现。
+开发插件时，使用[已安装的 `pcbridge-plugin-authoring` 技能](#agent-技能)，其中包含插件清单和两端运行时 API。
 
-## Tiny Builder 插件：Template 构建与 S3 上传
+### 本地 Editor 前端
 
-在已配置 `TINYAPP_S3_*` 的自托管 PlayCanvas 编辑器服务端上，无需本地携带密钥即可直接通过
-`pcbridge tinyapp` 调用后端进行 ES5 编译、直传 OSS/COS CDN、子模板增量复用与历史版本管理：
+需要在 `playcanvas.com` 项目中切换本地前端时，执行 `pcbridge plugin add local-frontend` 添加官方插件。
+在 Editor 工具栏打开 **Local Frontend**，即可安装已发布的构建并在官方和本地模式之间切换。
+使用 `pcbridge plugin info local-frontend` 查看支持的 CLI 操作。
 
-```bash
-pcbridge tinyapp status --target editor:<sceneId>
-pcbridge tinyapp inspect --target editor:<sceneId> --template <templateAssetId>
-pcbridge tinyapp build --target editor:<sceneId> --template <templateAssetId> --label "正式版" --wait
-pcbridge tinyapp list --target editor:<sceneId> --template <templateAssetId>
-pcbridge tinyapp delete --target editor:<sceneId> --build <buildId>
-```
+### 本地 TinyApp 打包
 
-后端按项目和模板生成发布地址 `<projectId>/<templateAssetId>-<templateName>-v<version>/tinyapp.json`。
+在 `playcanvas.com` 或使用自管 S3 兼容桶时，执行 `pcbridge plugin add tinyapp-builder` 添加官方插件。
+在 daemon 的工作区根目录或镜像项目目录用私有 `.env` 配置 `PCBRIDGE_S3_*`，项目配置优先。
+选中 Template Asset 后，在 Attributes 面板使用 **pcbridge Tiny Builder**。也可以通过
+`pcbridge plugin info tinyapp-builder` 查看 `start` 和 `status` 的参数。
+[插件的 S3 配置示例](plugins/tinyapp-builder/node/builder.js)见 `ENV_EXAMPLE`。
 
-在官方 `playcanvas.com` 或希望自行管理对象存储密钥与桶时，仍可使用本地插件方案：
-Tiny Builder 是官方插件 `tinyapp-builder`，执行一次 `pcbridge plugin add tinyapp-builder`
-或在弹窗 **Plugins** 标签页点击 **Install** 即可添加。
+## 自托管 TinyApp 构建
 
-插件开启后，选中 PlayCanvas Template Asset，Attributes 面板会出现 **pcbridge Tiny Builder**。点击
-**构建并上传到 S3** 后，网页只负责收集 Template、递归 Asset 引用、挂载脚本和子 Template；
-daemon 会把全部依赖物化到 `assets/`：本地文件与有效远端 MD5 一致时直接复用，不存在或远端
-已更新时先从 PlayCanvas 同步。贴图 variant 和字体附加图集会作为主 Asset 同目录下的只读
-受管资源保存，不再写入 `tmp/cache/assets/`；`.pcbridge/objects/` 仅作为避免重复下载的内部
-对象缓存。随后并发上传对象，不生成 ZIP；只有 `tinyapp.json` 和 `gamescript.js` 保存在
-`tmp/builds/`。挂载的非 `sds*` 脚本会先合并，再由 Babel 转换为 ES5，并由 Terser 做保守
-压缩；函数名和类名会保留，避免破坏脚本注册和运行时反射。
-
-在 daemon 启动目录创建 `.env` 作为工作区默认配置，也可以在单个项目目录创建 `.env`；
-项目配置按字段覆盖工作区配置。不要提交含密钥的 `.env`：
-
-```dotenv
-PCBRIDGE_S3_ENDPOINT=https://s3.example.com
-PCBRIDGE_S3_REGION=us-east-1
-PCBRIDGE_S3_BUCKET=my-bucket
-PCBRIDGE_S3_ACCESS_KEY_ID=your-access-key
-PCBRIDGE_S3_SECRET_ACCESS_KEY=your-secret-key
-# PCBRIDGE_S3_SESSION_TOKEN=
-PCBRIDGE_S3_PUBLIC_BASE_URL=https://cdn.example.com
-PCBRIDGE_S3_PREFIX=assets
-PCBRIDGE_S3_FORCE_PATH_STYLE=false
-```
-
-以上配置使用 AWS S3 标准客户端，适用于 Amazon S3、阿里云 OSS、腾讯云 COS、Cloudflare
-R2 等兼容服务；自定义服务是否需要 path-style URL 由
-`PCBRIDGE_S3_FORCE_PATH_STYLE` 决定。若 OSS endpoint 已包含 bucket 前缀，例如
-`https://my-bucket.oss-cn-shanghai.aliyuncs.com`，pcbridge 会先规范化 endpoint，避免 SDK 再次
-拼接 bucket；上传使用固定 `Content-MD5`，不会发送流式 checksum trailer。也可以从 CLI
-发起和查看任务：
+在已配置 `TINYAPP_S3_*` 的自托管 Editor 服务上，使用内置的后端构建。
+`pcbridge tinyapp status --target editor:<sceneId>` 可检查是否可用，`pcbridge help tinyapp`
+列出构建和版本管理命令。
 
 ```bash
-pcbridge plugin call tinyapp-builder start --target editor:<sceneId> --params '{"templateAssetId":"<templateAssetId>","suffix":"-${time}"}'
-pcbridge plugin call tinyapp-builder status --params '{"jobId":"<jobId>"}'
+pcbridge tinyapp build --target editor:<sceneId> --template <templateAssetId> --wait
 ```
 
-CLI 的脚本、JSON、上传文件和截图路径默认必须位于对应项目工作区内。只有明确需要使用
-外部文件时才使用 `--allow-external-path`。
-
-另开一个终端检查：
-
-```bash
-pcbridge doctor
-pcbridge targets
-pcbridge eval --target editor:<sceneId> --code "return { href: location.href, hasEditor: !!editor }"
-pcbridge launch diagnose --target launch:<sceneId>
-```
-
-`doctor` 会区分 daemon 未监听（`DAEMON_NOT_LISTENING`）和受限环境禁止 localhost
-（`LOOPBACK_ACCESS_DENIED`）；只有前一种情况才应该再启动 daemon。
+后端使用服务端对象存储配置，版本发布地址为
+`<projectId>/<templateAssetId>-<templateName>-v<version>/tinyapp.json`。
 
 ## 渐进式 help
 
@@ -368,6 +301,10 @@ pcbridge help eval
 Editor/Engine 工作流、Launch 调试、大量多步骤场景修改，则优先用 `pcbridge eval`，一段脚本通常更清楚也更快。
 
 ## 常用命令
+
+`scene list`、`scene create --name <名称>` 和 `scene open --id <ID>` 使用所选 Editor 的项目，打开时会
+等待目标场景加载。`asset upload` 会将 GLB、FBX、OBJ 识别为模型源资源（`scene`）。CLI 的脚本、JSON、
+上传文件和截图路径默认位于所选项目的工作区内，只有明确需要外部文件时才使用 `--allow-external-path`。
 
 ```bash
 pcbridge entity list --target editor:<sceneId> --limit 50
@@ -499,40 +436,27 @@ eval 提供通过兼容 resolver 选择的 Engine V1/V2 `runtimeApp`。
 透明通道；默认的 `--max-width 1200` 可能缩放输出。eval 输出有边界；优先返回叶子字段，必要时再使用有
 上限的 `--max-depth`、`--max-items` 或 `--max-keys`。
 
-## Agent skill / rules
+## Agent 技能
 
-安装各家 agent 的使用说明：
-
-```bash
-pcbridge install-skill --agent codex
-pcbridge install-skill --agent claude
-pcbridge install-skill --agent cursor
-pcbridge install-skill --agent windsurf
-pcbridge install-skill --agent all
-```
-
-使用 `--path` 可以把单个 Agent 的 skill 或 rule 安装到自定义父目录。相对路径从当前工作目录
-解析；pcbridge 会自动追加标准目录名或文件名，因此不会清空用户传入的父目录：
+`pcbridge install-skill` 会在 `~/.agents/skills/` 下安装 `playcanvas-agent-bridge-cli/SKILL.md`
+和 `pcbridge-plugin-authoring/SKILL.md`。需要安装到当前项目时，在项目根目录执行以下命令。
 
 ```bash
-pcbridge install-skill --agent codex --path "D:\AgentConfig\skills"
-pcbridge install-skill --agent cursor --path ./.cursor/rules
+pcbridge install-skill --path .agents/skills
 ```
 
-以上命令分别生成 `D:\AgentConfig\skills\playcanvas-agent-bridge-cli\` 和
-`.cursor/rules/playcanvas-agent-bridge-cli.mdc`。Windows 路径包含空格时必须使用引号。
-由于不同 Agent 的产物布局不同，`--agent all --path ...` 会被拒绝；自定义位置时请逐个安装。
+Claude Code 使用 `pcbridge install-skill --agent claude`，安装到 `~/.claude/skills/`。
+如需仅在单个 Claude Code 项目安装，在项目根目录运行
+`pcbridge install-skill --agent claude --path .claude/skills`。
+`--path` 指定父目录，相对路径以当前目录为准，重新安装会替换其中的 pcbridge 技能文件。
 
-安装位置：
-
-- Codex: `~/.codex/skills/playcanvas-agent-bridge-cli`
-- Claude: `~/.claude/skills/playcanvas-agent-bridge-cli`
-- Cursor: `~/.cursor/rules/playcanvas-agent-bridge-cli.mdc`
-- Windsurf: `~/.windsurf/rules/playcanvas-agent-bridge-cli.md`
+旧脚本仍可使用 `--agent codex`（`$CODEX_HOME/skills` 或 `~/.codex/skills`）、`--agent cursor`
+（`~/.cursor/rules/*.mdc`）、`--agent windsurf`（`~/.windsurf/rules/*.md`）或
+`--agent all`（四个 Agent 各自的目录，不与 `--path` 同用）。
 
 插件 popup 会展示 daemon、当前 tab、项目、scene、branch、工作区路径、同步统计、冲突数、
 站点授权以及 **Plugins** 插件管理面板。红色表示断联或冲突，黄色表示初始化、同步中或本地待处理状态，
-绿色表示 ready / synced。
+绿色表示 ready / synced。弹窗会分别显示扩展版本和 daemon 版本。
 
 ## 安全模型
 
@@ -556,6 +480,9 @@ bun dist/cli.js doctor
 ```
 
 如果以后添加一次性 TypeScript 脚本，优先用 `bun` 执行。
+
+在父级 PlayCanvas 工作区中，`bun run pcbridge <命令>` 默认使用仓库根目录的 `pcbridge-workspace/`。
+`bun run dev` 会启动当前源码的 daemon，并在退出时停止。
 
 ## 发布到 npm（维护者）
 

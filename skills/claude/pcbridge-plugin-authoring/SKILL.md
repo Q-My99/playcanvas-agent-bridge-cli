@@ -1,6 +1,6 @@
 ---
 name: pcbridge-plugin-authoring
-description: Create, test, and manage pcbridge plugins: optional packages that add local Node code to the pcbridge daemon and inject scripts into PlayCanvas Editor or Launch pages. Use when asked to build or change a pcbridge plugin, add Editor UI or tooling through pcbridge, connect a local application such as Blender to PlayCanvas, or add, enable, disable, update, or debug plugins.
+description: Create, edit, test, or debug pcbridge plugins that add daemon actions or extend PlayCanvas Editor and Launch pages. Use for plugin manifests, runtime APIs, Editor UI, and local application integrations.
 ---
 
 # pcbridge Plugin Authoring
@@ -178,11 +178,10 @@ pcbridge logs get --target editor:<sceneId> --level error
 ```
 
 `plugin list` and `plugin info <id>` report `state` (`active`, `error`, `disabled`, or `stopped`
-when the daemon is not running), the node activation `error`, and one `pages[]` entry per connected
-target with the page script result. Treat a plugin as working only when the state is `active`,
-every `pages[]` entry is `ok`, each action returns the expected data, and the page effect is
-confirmed with `eval` or a viewport capture. `--params-json <file>` reads parameters from a file
-inside the project workspace.
+when the daemon is not running) and the node activation `error`. For plugins with page scripts,
+check that `pages[]` has a successful result for the intended target and verify the page effect
+with `eval` or a viewport capture. Call the relevant actions and check their returned data.
+`--params-json <file>` reads parameters from a file inside the project workspace.
 
 Other management commands, also available in the extension popup under **Plugins**:
 
@@ -210,11 +209,13 @@ A source without `#ref` follows the default branch, so `update` picks up new com
 output if the plugin needs a build step, because pcbridge installs the repository files as they
 are. Plugins run with full local and page access; tell users to add only sources they trust.
 
-## Reference implementation
+## Official plugins
 
-`tinyapp-builder` is the official plugin shipped with pcbridge (`pcbridge plugin add
-tinyapp-builder`, source under `plugins/tinyapp-builder/` of the pcbridge package). It shows a
-node entry with background jobs and npm dependencies, an Editor page script that injects an
-Inspector panel and serves `callPage` requests, and a complete `actions` section.
-When adding or bumping an official plugin under `plugins/<id>/`, run `bun run plugins:sync` to
-synchronize `plugins/index.json` (`bun run check:version` enforces this).
+The official sources are under `plugins/` in the pcbridge repository. `tinyapp-builder` shows
+background jobs, npm dependencies, and an Attributes panel that collects Template dependencies.
+`local-frontend` shows a daemon-owned loopback server, release management, and Editor toolbar UI.
+
+When adding or bumping an official plugin, run `bun run plugins:sync` to update
+`plugins/index.json`. Validate distribution with a supported published npm version of pcbridge
+and its unpacked Chrome extension in a clean user environment. Run `pcbridge plugin list --refresh`,
+install with `pcbridge plugin add <id>`, and exercise the plugin's actions and page behavior.

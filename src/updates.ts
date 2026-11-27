@@ -34,10 +34,26 @@ export type CachedUpdateState = {
   officialCatalog: OfficialPluginCatalogEntry[];
 };
 
+export const LEGACY_SKILL_AGENTS = ["codex", "claude", "cursor", "windsurf"] as const;
+
 export type InstalledSkillTarget = {
-  agent: "codex" | "claude" | "cursor" | "windsurf";
+  agent: "shared" | (typeof LEGACY_SKILL_AGENTS)[number];
   customParent: string | null;
 };
+
+export function installedSkillPath(
+  { agent, customParent }: InstalledSkillTarget,
+  skill = "playcanvas-agent-bridge-cli",
+): string {
+  if (agent === "cursor" || agent === "windsurf") {
+    const extension = agent === "cursor" ? "mdc" : "md";
+    return join(customParent || join(homedir(), `.${agent}`, "rules"), `${skill}.${extension}`);
+  }
+  const configRoot = agent === "codex"
+    ? process.env.CODEX_HOME || join(homedir(), ".codex")
+    : join(homedir(), agent === "shared" ? ".agents" : ".claude");
+  return join(customParent || join(configRoot, "skills"), skill);
+}
 
 export type CoreUpdateStatus = {
   currentVersion: string;
@@ -434,8 +450,7 @@ export async function recordInstalledSkills(
   const existing = await readRecordedSkills(skillsFile);
   const map = new Map<string, InstalledSkillTarget>();
   for (const item of [...existing, ...targets]) {
-    const key = `${item.agent}:${item.customParent || ""}`;
-    map.set(key, item);
+    map.set(installedSkillPath(item), item);
   }
   await mkdir(resolve(skillsFile, ".."), { recursive: true });
   await writeFile(
@@ -457,7 +472,7 @@ export async function readRecordedSkills(
         (item): item is InstalledSkillTarget =>
           Boolean(
             item &&
-              ["codex", "claude", "cursor", "windsurf"].includes(item.agent) &&
+              (item.agent === "shared" || LEGACY_SKILL_AGENTS.includes(item.agent)) &&
               (item.customParent === null || typeof item.customParent === "string"),
           ),
       );
@@ -475,36 +490,16 @@ export async function detectInstalledSkills(
   const map = new Map<string, InstalledSkillTarget>();
   for (const item of recorded) {
     if (!item.customParent || existsSync(item.customParent)) {
-      map.set(`${item.agent}:${item.customParent || ""}`, item);
+      map.set(installedSkillPath(item), item);
     }
   }
 
   if (process.env.PCBRIDGE_SKIP_HOME_SKILL_PROBE !== "1") {
-    const defaults: Array<{ agent: InstalledSkillTarget["agent"]; checkPath: string }> = [
-      {
-        agent: "codex",
-        checkPath: join(
-          process.env.CODEX_HOME || join(homedir(), ".codex"),
-          "skills",
-          "playcanvas-agent-bridge-cli",
-        ),
-      },
-      {
-        agent: "claude",
-        checkPath: join(homedir(), ".claude", "skills", "playcanvas-agent-bridge-cli"),
-      },
-      {
-        agent: "cursor",
-        checkPath: join(homedir(), ".cursor", "rules", "playcanvas-agent-bridge-cli.mdc"),
-      },
-      {
-        agent: "windsurf",
-        checkPath: join(homedir(), ".windsurf", "rules", "playcanvas-agent-bridge-cli.md"),
-      },
-    ];
-    for (const candidate of defaults) {
-      if (existsSync(candidate.checkPath)) {
-        map.set(`${candidate.agent}:`, { agent: candidate.agent, customParent: null });
+    for (const agent of ["shared", ...LEGACY_SKILL_AGENTS] as const) {
+      const target = { agent, customParent: null };
+      const path = installedSkillPath(target);
+      if (!map.has(path) && existsSync(path)) {
+        map.set(path, target);
       }
     }
   }

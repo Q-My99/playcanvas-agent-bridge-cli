@@ -5,7 +5,10 @@ description: Control an already-open PlayCanvas Editor scene or Launch page thro
 
 # PlayCanvas Agent Bridge CLI
 
-Use `pcbridge` as the only interface. Start with:
+Use the CLI and workspace mirror on the machine running Chrome. For first-time setup, follow the
+[repository installation guide](https://github.com/Q-My99/playcanvas-agent-bridge-cli#install)
+and use `pcbridge install-skill --agent claude` for Claude Code. Check the bridge before choosing
+a target.
 
 ```bash
 pcbridge doctor
@@ -24,12 +27,6 @@ is mirrored into `<projectId>-<projectName>/` below it. After choosing an explic
 `pcbridge workspace status --target editor:<sceneId>` and do not write while it reports a conflict
 or sync error.
 
-When the user wants a locally served Editor frontend on official `playcanvas.com` (not needed on
-self-hosted PlayCanvas), install the official `local-frontend` plugin (`pcbridge plugin add
-local-frontend`), run `pcbridge plugin call local-frontend install`, and switch modes from the
-Editor toolbar popover or `pcbridge plugin call local-frontend mode --target editor:<sceneId>
---params '{"mode":"local"}'`.
-
 ## Updating pcbridge
 
 CLI responses attach `meta.updates` whenever cached checks find a newer `pcbridge` release on npm,
@@ -44,8 +41,9 @@ local CLI/daemon/extension version drift, or outdated installed plugins:
 3. Official plugins update independently from GitHub (`pcbridge plugin list --refresh`,
    `pcbridge plugin update <id>`, or `pcbridge plugin update --all`) and hot-reload without
    restarting the daemon or refreshing PlayCanvas tabs.
-4. When `local-frontend` is installed, update the separately published Editor build via
-   `pcbridge plugin call local-frontend update` and refresh the `playcanvas.com` Editor page.
+
+After a manual CLI upgrade, run `pcbridge install-skill --refresh-installed` to refresh the
+installed skills. Start a new agent session if it has already loaded a prior copy.
 
 Do not report completion before the required manual browser and daemon steps are confirmed.
 
@@ -134,11 +132,18 @@ advertised/observed/effective MD5, presence, writability, and current/base MD5. 
 deletions are quarantined under `tmp/trash/remote/`, while true content
 divergence remains under `tmp/conflicts/`.
 
-Optional features ship as plugins that each user adds and enables. Run `pcbridge plugin list` to
-see installed plugins, their actions, and the official plugins available to add; call an action with
-`pcbridge plugin call <id> <action> --target editor:<sceneId> --params '<json>'`. The extension
-popup **Plugins** tab manages the same list. To create or change a plugin, use the
-`pcbridge-plugin-authoring` skill.
+## Optional plugins
+
+Run `pcbridge plugin list --refresh` to discover official plugins and
+`pcbridge plugin info <id>` to inspect an installed plugin's actions and state. Manage plugins
+in the Chrome extension's **Plugins** tab or with `pcbridge help plugin`. Use the
+`pcbridge-plugin-authoring` skill when creating or editing a plugin.
+
+For a local Editor frontend on `playcanvas.com`, add `local-frontend` with `pcbridge plugin add
+local-frontend`. In the Editor toolbar, use **Local Frontend** to install or update the build and
+switch modes. For CLI use, call `pcbridge plugin call local-frontend install`, then
+`pcbridge plugin call local-frontend mode --target editor:<sceneId> --params '{"mode":"local"}'`.
+The published frontend build updates separately from the plugin package.
 
 ## TinyApp Architecture, Packaging, and Runtime Constraints
 
@@ -151,8 +156,8 @@ excluded from `gamescript.js` while keeping entity `attributes`; nested `sdsTiny
 (`type: "testTemplate"`, `testTemplate: <childAssetId>`) entries are rewritten to `type: "TinyAPP"`
 with their published `tinyAppUrl`.
 
-- **Self-hosted backend packaging (preferred on self-hosted servers — no local S3 keys, server-side
-  ES5 build + direct OSS/COS upload, nested child content-hash reuse, version history & S3 cleanup)**:
+- **Self-hosted backend packaging.** Check `supported` and `service.enabled` in
+  `pcbridge tinyapp status`. The backend uses server-side object storage and manages versions.
   The backend publishes to `<projectId>/<templateAssetId>-<templateName>-v<version>/tinyapp.json`.
   ```bash
   pcbridge tinyapp status --target editor:<sceneId>
@@ -164,10 +169,14 @@ with their published `tinyAppUrl`.
   ```
   Also callable in `eval` via `editor.api.globals.tinyapps` (`status`, `inspect`, `buildAndWait`,
   `list`, `get`, `delete`, `downloadTemplateArchive`).
-- **Local plugin packaging (`tinyapp-builder`)**: For official `playcanvas.com` or user-managed
-  `.env` S3 buckets (never expose credentials): `pcbridge plugin add tinyapp-builder`, then
-  `pcbridge plugin call tinyapp-builder start --target editor:<sceneId> --params '{"templateAssetId":"<id>"}'`
-  and `pcbridge plugin call tinyapp-builder status --params '{"jobId":"<jobId>"}'`.
+- **Local plugin packaging.** For `playcanvas.com` or a user-managed S3-compatible bucket, run
+  `pcbridge plugin add tinyapp-builder`. Configure `PCBRIDGE_S3_*` in a private `.env` at the
+  workspace root or in the mirrored project. Project values take precedence. Select a Template
+  Asset and use **pcbridge Tiny Builder** in Attributes, or use the plugin actions.
+  ```bash
+  pcbridge plugin call tinyapp-builder start --target editor:<sceneId> --params '{"templateAssetId":"<id>"}'
+  pcbridge plugin call tinyapp-builder status --params '{"jobId":"<jobId>"}'
+  ```
 - **Mini-Program vs Web runtime constraints**:
   - **Mini-Program (`wx` / `my` / Taobao / Douyin)**: Runs on **Engine v1.77.0 + WebGL 1.0**
     (`preferWebGl2: false`, `antialias: false`; test in Launch with `?version=1.77.0&device=webgl1`).

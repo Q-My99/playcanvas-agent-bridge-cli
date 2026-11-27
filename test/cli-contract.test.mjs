@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { diagnoseDaemonConnection } from "../dist/cli.js";
@@ -124,16 +124,71 @@ test("mutation timeouts and target focus selectors are validated before RPC", as
   assert.equal(JSON.parse(focus.stdout).error.code, "INVALID_REQUEST");
 });
 
-test("install-skill supports one agent under a custom parent directory", async (t) => {
+test("install-skill installs and rediscovers shared skills in the user directory", async (t) => {
+  const tmpBase = join(process.cwd(), "tmp");
+  await mkdir(tmpBase, { recursive: true });
+  const root = await mkdtemp(join(tmpBase, "install-shared-skills-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cliPath = join(process.cwd(), "dist", "cli.js");
+  const options = {
+    cwd: root,
+    env: {
+      ...process.env,
+      HOME: root,
+      USERPROFILE: root,
+      CODEX_HOME: join(root, ".codex"),
+      PCBRIDGE_CONFIG_DIR: join(root, "config"),
+      PCBRIDGE_SKIP_HOME_SKILL_PROBE: "0",
+    },
+  };
+  const paths = ["playcanvas-agent-bridge-cli", "pcbridge-plugin-authoring"].map((name) =>
+    join(root, ".agents", "skills", name),
+  );
+
+  const install = await runCli([cliPath, "install-skill"], options);
+  assert.equal(install.status, 0, install.stderr);
+  assert.deepEqual(JSON.parse(install.stdout).data, paths.map((path) => ({ agent: "shared", path })));
+  const skillFiles = paths.map((path) => join(path, "SKILL.md"));
+  const original = await Promise.all(skillFiles.map((path) => readFile(path, "utf8")));
+  await assert.rejects(access(join(root, ".codex", "skills")));
+
+  await Promise.all(skillFiles.map((path) => writeFile(path, "stale skill\n")));
+  const refresh = await runCli([cliPath, "install-skill", "--refresh-installed"], {
+    ...options,
+    env: { ...options.env, PCBRIDGE_CONFIG_DIR: join(root, "fresh-config") },
+  });
+  assert.equal(refresh.status, 0, refresh.stderr);
+  assert.deepEqual(JSON.parse(refresh.stdout).data, JSON.parse(install.stdout).data);
+  assert.deepEqual(await Promise.all(skillFiles.map((path) => readFile(path, "utf8"))), original);
+
+  const legacy = await runCli(
+    [cliPath, "install-skill", "--agent", "codex", "--path", join(root, ".agents", "skills")],
+    options,
+  );
+  assert.equal(legacy.status, 0, legacy.stderr);
+  const refreshLegacy = await runCli([cliPath, "install-skill", "--refresh-installed"], options);
+  assert.equal(refreshLegacy.status, 0, refreshLegacy.stderr);
+  assert.deepEqual(JSON.parse(refreshLegacy.stdout).data.map(({ path }) => path), paths);
+});
+
+test("install-skill supports a custom parent for shared and legacy agent installs", async (t) => {
   const tmpBase = join(process.cwd(), "tmp");
   await mkdir(tmpBase, { recursive: true });
   const root = await mkdtemp(join(tmpBase, "install-skill-path-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cliPath = join(process.cwd(), "dist", "cli.js");
+  const options = { cwd: root, env: { ...process.env, PCBRIDGE_CONFIG_DIR: join(root, "config") } };
+
+  const shared = await runCli([cliPath, "install-skill", "--path", ".agents/skills"], options);
+  assert.equal(shared.status, 0, shared.stderr);
+  const sharedParent = join(root, ".agents", "skills");
+  assert.equal(JSON.parse(shared.stdout).data[0].path, join(sharedParent, "playcanvas-agent-bridge-cli"));
+  await access(join(sharedParent, "playcanvas-agent-bridge-cli", "SKILL.md"));
+  await access(join(sharedParent, "pcbridge-plugin-authoring", "SKILL.md"));
 
   const codex = await runCli(
     [cliPath, "install-skill", "--agent", "codex", "--path", "custom skills"],
-    { cwd: root },
+    options,
   );
   assert.equal(codex.status, 0, codex.stderr);
   const codexTarget = join(root, "custom skills", "playcanvas-agent-bridge-cli");
@@ -144,7 +199,7 @@ test("install-skill supports one agent under a custom parent directory", async (
   const cursorParent = join(root, "project", ".cursor", "rules");
   const cursor = await runCli(
     [cliPath, "install-skill", "--agent", "cursor", "--path", cursorParent],
-    { cwd: root },
+    options,
   );
   assert.equal(cursor.status, 0, cursor.stderr);
   const cursorTarget = join(cursorParent, "playcanvas-agent-bridge-cli.mdc");
@@ -154,7 +209,7 @@ test("install-skill supports one agent under a custom parent directory", async (
 
   const all = await runCli(
     [cliPath, "install-skill", "--agent", "all", "--path", join(root, "all")],
-    { cwd: root },
+    options,
   );
   assert.equal(all.status, 1, all.stderr);
   assert.equal(JSON.parse(all.stdout).error.code, "INVALID_REQUEST");

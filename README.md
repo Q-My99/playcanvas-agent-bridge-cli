@@ -1,10 +1,6 @@
 # playcanvas-agent-bridge-cli
 
-Scene management: `scene list`, `scene create --name <name>`, and `scene open --id <id>` use the selected Editor project; opening waits for the matching scene load. `asset upload` infers GLB/FBX/OBJ files as model sources (`scene`).
-
-In the parent PlayCanvas workspace, `bun run pcbridge <command>` defaults to the root `pcbridge-workspace/` directory (created automatically and ignored by Git). `bun run dev` starts the daemon from the current source and stops it on exit. If the daemon port is occupied, run `bun run pcbridge daemon stop` first. The extension popup shows its own version separately from the daemon version, including while offline.
-
-> Requires Bun 1.4.0 or newer. In the parent monorepo, run `bun install --frozen-lockfile` at the workspace root.
+[简体中文](README.zh-CN.md)
 
 CLI-first local automation for controlling already-open PlayCanvas Editor scenes and PlayCanvas Launch pages from AI coding agents such as Codex, Claude Code, Cursor, and Windsurf.
 
@@ -12,28 +8,36 @@ The core interface is the `pcbridge` command plus a local daemon and a Chrome Ma
 
 ## Install
 
-From npm:
+Run the setup on the machine where Chrome and PlayCanvas are open. It requires Bun 1.4.0 or newer.
+
+1. Install the CLI from npm and confirm it is on your `PATH`.
+
+   ```bash
+   bun add --global playcanvas-agent-bridge-cli
+   pcbridge version
+   ```
+
+2. Run `pcbridge install-skill` for Codex, Cursor, and other agents that read `~/.agents/skills`.
+   For Claude Code, run `pcbridge install-skill --agent claude`. The command prints the paths to
+   `playcanvas-agent-bridge-cli` and `pcbridge-plugin-authoring`.
+3. Run `pcbridge install-extension` and [load the printed directory in Chrome](#install-the-chrome-extension).
+   Ask the user to complete the Chrome step if you are installing on their behalf.
+4. Run `pcbridge daemon start --workspace /path/to/my-playcanvas-workspace` in a terminal or
+   persistent task and keep it running. Open or refresh PlayCanvas Editor or Launch, then run
+   `pcbridge doctor` and `pcbridge targets` in another terminal. Confirm `data.healthy` is `true`
+   and the intended tab is listed before using the bridge.
+
+The npm release can lag behind this README. For npm version `0.9.1`, use
+`pcbridge install-skill --agent codex --path "$HOME/.agents/skills"` to install the shared skills
+(`$HOME` also works in PowerShell). `pcbridge help core` shows the syntax supported by your CLI.
+
+To try unreleased changes, build from a clone of this repository and run the same commands through
+`bun dist/cli.js`. In the parent PlayCanvas workspace, install dependencies at the workspace root.
 
 ```bash
-bun add --global playcanvas-agent-bridge-cli
-pcbridge install-skill --agent all
-```
-
-From this GitHub repository for unreleased changes:
-
-```bash
-bun add --global github:Q-My99/playcanvas-agent-bridge-cli
-pcbridge install-skill --agent all
-```
-
-The commands documented below track repository version `0.9.1`. bun installs the latest stable
-release; use the GitHub install when testing changes that have not been released yet.
-
-One-shot with npx:
-
-```bash
-npx playcanvas-agent-bridge-cli doctor
-npx playcanvas-agent-bridge-cli install-skill --agent all
+bun install --frozen-lockfile
+bun run build
+bun dist/cli.js install-skill
 ```
 
 ## Update pcbridge components
@@ -68,7 +72,7 @@ preserving its `--workspace` root.
 ```bash
 bun add --global playcanvas-agent-bridge-cli@latest
 pcbridge version
-pcbridge install-skill --agent all
+pcbridge install-skill --refresh-installed
 pcbridge install-extension --no-open
 pcbridge daemon restart --workspace /the/workspace/root
 ```
@@ -80,8 +84,9 @@ the current terminal. It never kills an unverified process merely because that p
 configured port. When upgrading from a version that predates authenticated shutdown, stop that old
 daemon once with **Ctrl+C**, then use `daemon restart` for later switches and upgrades.
 
-Installed Codex, Claude, Cursor, and Windsurf skills are also copies, so rerun `install-skill`;
-start a new agent task/session if the client has already loaded the old skill.
+`install-skill --refresh-installed` refreshes existing shared and legacy installs, including
+custom paths recorded by pcbridge. To install in the shared directory for the first time, run
+`pcbridge install-skill`. Start a new agent session if the client has already loaded the old skill.
 
 ### Update the Chrome extension
 
@@ -132,35 +137,6 @@ Then in Chrome:
 
 The generated extension directory contains a local session token in `config.json`, so load that generated directory rather than the raw `extension/` folder from the repo.
 
-## Optional plugin: Local Editor frontend (`playcanvas.com`)
-
-Self-hosted PlayCanvas deployments already serve your Editor build directly and do not need a local
-frontend listener. When working on official `https://playcanvas.com/editor/...` projects, install
-and enable the official `local-frontend` plugin (from the extension popup **Plugins** tab or CLI):
-
-```bash
-pcbridge plugin add local-frontend
-pcbridge plugin call local-frontend install
-pcbridge plugin call local-frontend status
-```
-
-While `local-frontend` is enabled and the daemon is running, it serves the active build from
-`http://127.0.0.1:3487` and adds a **Local Frontend** toolbar button inside `playcanvas.com` Editor
-pages (self-hosted Editor pages are untouched). Use the toolbar popover—or CLI actions—to switch
-between Official and Local (`?use_local_frontend`) modes per project or update to the latest build:
-
-```bash
-pcbridge plugin call local-frontend update
-pcbridge plugin call local-frontend list
-pcbridge plugin call local-frontend use --params '{"release":"playcanvas-editor-v2.28.1-r4"}'
-pcbridge plugin call local-frontend remove --params '{"release":"playcanvas-editor-v2.28.1-r1"}'
-pcbridge plugin call local-frontend mode --target editor:<sceneId> --params '{"mode":"local"}'
-pcbridge plugin disable local-frontend
-```
-
-Downloaded builds live under `~/.pcbridge/frontends/`. Disabling or removing `local-frontend`
-immediately stops the `localhost:3487` listener and removes the Editor toolbar control.
-
 ## Start the bridge
 
 Use the current directory as the workspace root, or pass it explicitly:
@@ -183,6 +159,10 @@ pcbridge daemon stop
 mismatch or a non-pcbridge listener fails without terminating the process on that port. Both
 `start` and `restart` run the daemon in the foreground so logs remain visible and **Ctrl+C** still
 works.
+
+`pcbridge doctor` distinguishes a missing listener (`DAEMON_NOT_LISTENING`) from an environment
+that blocks loopback access (`LOOPBACK_ACCESS_DENIED`). Start the daemon when the listener is
+missing. For loopback denial, run the client with permission to connect to `127.0.0.1`.
 
 When a ready Editor connects, pcbridge creates `<projectId>-<projectName>/` automatically:
 
@@ -278,83 +258,37 @@ effect in the daemon and in open Editor and Launch tabs without a page refresh. 
 re-fetches the plugin from the source it was added from. Plugins run with full local and page
 access, so add only plugins you trust.
 
-To write a plugin, install the agent skills (`pcbridge install-skill --agent all`) and use the
-`pcbridge-plugin-authoring` skill, which defines the manifest (`pcbridge-plugin.json`), both
-runtime APIs, and the rules. `plugins/tinyapp-builder/` in this repository is the reference
-implementation.
+Use the [installed `pcbridge-plugin-authoring` skill](#agent-skills) to develop plugins. It covers
+the manifest and both runtime APIs.
 
-## Tiny Builder plugin: Template builds and S3 uploads
+### Local Editor frontend
 
-On self-hosted PlayCanvas Editor servers with backend `TINYAPP_S3_*` configured, you can inspect,
-build, and manage TinyApp versions directly without local S3 credentials via `pcbridge tinyapp`:
+For `playcanvas.com` projects, add the official `local-frontend` plugin with
+`pcbridge plugin add local-frontend`. Use **Local Frontend** in the Editor toolbar to install a
+published build and switch between Official and Local modes. The CLI lists the supported actions
+with `pcbridge plugin info local-frontend`.
 
-```bash
-pcbridge tinyapp status --target editor:<sceneId>
-pcbridge tinyapp inspect --target editor:<sceneId> --template <templateAssetId>
-pcbridge tinyapp build --target editor:<sceneId> --template <templateAssetId> --label "release" --wait
-pcbridge tinyapp list --target editor:<sceneId> --template <templateAssetId>
-pcbridge tinyapp delete --target editor:<sceneId> --build <buildId>
-```
+### Local TinyApp builds
 
-The backend publishes each version at `<projectId>/<templateAssetId>-<templateName>-v<version>/tinyapp.json`.
+For `playcanvas.com` or a user-managed S3-compatible bucket, add the official `tinyapp-builder`
+plugin with `pcbridge plugin add tinyapp-builder`. Put the `PCBRIDGE_S3_*` settings in a private
+`.env` at the daemon workspace root or in the mirrored project. Project values override
+workspace defaults. Select a Template Asset and use **pcbridge Tiny Builder** in Attributes,
+or see `pcbridge plugin info tinyapp-builder` for the `start` and `status` actions. The plugin's
+[S3 configuration example](plugins/tinyapp-builder/node/builder.js) is under `ENV_EXAMPLE`.
 
-For official `playcanvas.com` or when managing your own S3/OSS/COS bucket locally,
-Tiny Builder is the official `tinyapp-builder` plugin. Add it once with
-`pcbridge plugin add tinyapp-builder` or **Install** in the popup **Plugins** tab.
+## Self-hosted TinyApp builds
 
-With the plugin enabled, selecting a PlayCanvas Template Asset adds a **pcbridge Tiny Builder** section to the Attributes
-panel. **Build and upload to S3** collects recursive Asset references, attached scripts, and child
-Templates in the page. The daemon materializes every dependency under `assets/`: an existing local
-file is reused when it matches the effective remote MD5, while a missing or remote-updated file is
-synchronized from PlayCanvas first. Texture variants and additional font maps are stored beside the
-primary Asset as managed read-only resources, not under `tmp/cache/assets/`. The internal
-`.pcbridge/objects/` cache avoids repeat downloads, and uploads run concurrently without creating a
-ZIP. Attached non-`sds*` scripts are merged, transpiled to ES5 with Babel, and conservatively
-compressed with Terser while preserving function and class names. Only generated `tinyapp.json`
-and `gamescript.js` files live under `tmp/builds/`.
-
-Create `.env` in the directory where the daemon starts for workspace defaults, or in a project
-directory for per-project values. Project values override workspace values field by field. Do not
-commit credential-bearing `.env` files:
-
-```dotenv
-PCBRIDGE_S3_ENDPOINT=https://s3.example.com
-PCBRIDGE_S3_REGION=us-east-1
-PCBRIDGE_S3_BUCKET=my-bucket
-PCBRIDGE_S3_ACCESS_KEY_ID=your-access-key
-PCBRIDGE_S3_SECRET_ACCESS_KEY=your-secret-key
-# PCBRIDGE_S3_SESSION_TOKEN=
-PCBRIDGE_S3_PUBLIC_BASE_URL=https://cdn.example.com
-PCBRIDGE_S3_PREFIX=assets
-PCBRIDGE_S3_FORCE_PATH_STYLE=false
-```
-
-The implementation uses the standard AWS S3 client and supports Amazon S3, Alibaba OSS, Tencent
-COS, Cloudflare R2, and other compatible providers. Set `PCBRIDGE_S3_FORCE_PATH_STYLE` when the
-provider requires path-style addressing. Bucket-prefixed OSS endpoints such as
-`https://my-bucket.oss-cn-shanghai.aliyuncs.com` are normalized before the SDK applies the bucket,
-and uploads use a fixed `Content-MD5` instead of streaming checksum trailers. Builds can also be
-started and inspected from the CLI:
+On a self-hosted Editor server with `TINYAPP_S3_*` configured, use the built-in backend workflow.
+`pcbridge tinyapp status --target editor:<sceneId>` checks availability, and `pcbridge help tinyapp`
+lists the build and version management commands.
 
 ```bash
-pcbridge plugin call tinyapp-builder start --target editor:<sceneId> --params '{"templateAssetId":"<templateAssetId>","suffix":"-${time}"}'
-pcbridge plugin call tinyapp-builder status --params '{"jobId":"<jobId>"}'
+pcbridge tinyapp build --target editor:<sceneId> --template <templateAssetId> --wait
 ```
 
-Script, JSON, upload, and capture paths are restricted to the selected project workspace by default.
-Use `--allow-external-path` only for an intentional external file.
-
-In another terminal:
-
-```bash
-pcbridge doctor
-pcbridge targets
-pcbridge eval --target editor:<sceneId> --code "return { href: location.href, hasEditor: !!editor }"
-pcbridge launch diagnose --target launch:<sceneId>
-```
-
-`doctor` distinguishes a missing listener (`DAEMON_NOT_LISTENING`) from a sandbox that blocks
-localhost (`LOOPBACK_ACCESS_DENIED`); only the former means another daemon should be started.
+The backend uses its own storage configuration and publishes versions at
+`<projectId>/<templateAssetId>-<templateName>-v<version>/tinyapp.json`.
 
 ## Progressive help
 
@@ -386,6 +320,11 @@ Use structured commands for small, known operations that map cleanly to one Edit
 large multi-step scene edits where one script is clearer and faster than many CLI calls.
 
 ## Common commands
+
+`scene list`, `scene create --name <name>`, and `scene open --id <id>` use the selected Editor
+project. Opening waits for the matching scene load. `asset upload` recognizes GLB, FBX, and OBJ
+files as model sources (`scene`). Script, JSON, upload, and capture paths default to the selected
+project workspace. Use `--allow-external-path` only for an intentional external file.
 
 ```bash
 pcbridge entity list --target editor:<sceneId> --limit 50
@@ -522,41 +461,27 @@ leaf projection first, then bounded `--max-depth`, `--max-items`, or `--max-keys
 
 ## Agent skills
 
-Install rules/skills for common agents:
+`pcbridge install-skill` installs `playcanvas-agent-bridge-cli/SKILL.md` and
+`pcbridge-plugin-authoring/SKILL.md` under `~/.agents/skills/`. To install in the current project,
+run this from its root.
 
 ```bash
-pcbridge install-skill --agent codex
-pcbridge install-skill --agent claude
-pcbridge install-skill --agent cursor
-pcbridge install-skill --agent windsurf
-pcbridge install-skill --agent all
+pcbridge install-skill --path .agents/skills
 ```
 
-Use `--path` to install one agent's skill or rule under a custom parent directory. Relative paths
-are resolved from the current working directory, and pcbridge appends the standard directory or
-filename so the parent itself is never cleared:
+Use `pcbridge install-skill --agent claude` for Claude Code's `~/.claude/skills/`. To install for
+one Claude Code project, run `pcbridge install-skill --agent claude --path .claude/skills` from
+that project's root. `--path` takes a parent directory. Relative paths resolve from the current
+directory, and reinstalling replaces pcbridge's skill files there.
 
-```bash
-pcbridge install-skill --agent codex --path "D:\AgentConfig\skills"
-pcbridge install-skill --agent cursor --path ./.cursor/rules
-```
-
-These create `D:\AgentConfig\skills\playcanvas-agent-bridge-cli\` and
-`.cursor/rules/playcanvas-agent-bridge-cli.mdc`. Quote Windows paths that contain spaces.
-`--agent all --path ...` is rejected because the supported agents use different artifact layouts;
-run one command per agent for custom locations.
-
-Installed locations:
-
-- Codex: `~/.codex/skills/playcanvas-agent-bridge-cli`
-- Claude: `~/.claude/skills/playcanvas-agent-bridge-cli`
-- Cursor: `~/.cursor/rules/playcanvas-agent-bridge-cli.mdc`
-- Windsurf: `~/.windsurf/rules/playcanvas-agent-bridge-cli.md`
+Compatibility options for existing scripts include `--agent codex` (`$CODEX_HOME/skills` or
+`~/.codex/skills`), `--agent cursor` (`~/.cursor/rules/*.mdc`), `--agent windsurf`
+(`~/.windsurf/rules/*.md`), and `--agent all` (all four agent-specific locations, without `--path`).
 
 The extension popup shows daemon and current-tab connectivity, project/scene/branch identity,
 workspace path and sync counts, conflicts, site access, and the **Plugins** management tab. Red
 means disconnected or conflicted, yellow means initializing/syncing/local attention, and green
-means ready/synced.
+means ready/synced. It reports the extension version separately from the daemon version.
 
 ## Security model
 
@@ -581,6 +506,9 @@ bun dist/cli.js doctor
 ```
 
 Use `bun` for one-off TypeScript scripts if you add them.
+
+In the parent PlayCanvas workspace, `bun run pcbridge <command>` defaults to `pcbridge-workspace/`
+at the repository root. `bun run dev` starts the daemon from source and stops it on exit.
 
 ## Publishing to npm (maintainers)
 
