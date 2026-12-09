@@ -628,7 +628,7 @@ test("TinyScene builder publishes ASCII paths, deduplicates shared blobs via Hea
       batchGroups: { "1": { id: 1, name: "Static" } },
     },
     entities: {
-      root: { resource_id: "root", name: "Root", parent: null, children: ["cam", "ed-only", "slot"], tags: [], components: {} },
+      root: { resource_id: "root", name: "Root", parent: null, children: ["cam", "tiny-root", "ed-only"], tags: [], components: {} },
       cam: {
         resource_id: "cam",
         name: "Camera",
@@ -638,6 +638,19 @@ test("TinyScene builder publishes ASCII paths, deduplicates shared blobs via Hea
         components: {
           camera: { clearColor: [0, 0, 0, 1] },
           script: { order: ["sdsFlyCamera"], scripts: { sdsFlyCamera: { attributes: {} } } },
+        },
+      },
+      "tiny-root": {
+        resource_id: "tiny-root",
+        name: "TinyAppRoot",
+        parent: "root",
+        children: ["slot"],
+        tags: [],
+        components: {
+          script: {
+            order: ["initTinyAppRoot"],
+            scripts: { initTinyAppRoot: { attributes: { loadDefaultSkybox: false } } },
+          },
         },
       },
       "ed-only": {
@@ -651,7 +664,7 @@ test("TinyScene builder publishes ASCII paths, deduplicates shared blobs via Hea
       slot: {
         resource_id: "slot",
         name: "BoothSlot",
-        parent: "root",
+        parent: "tiny-root",
         children: ["inst-1"],
         tags: [],
         components: {
@@ -763,6 +776,8 @@ test("TinyScene builder publishes ASCII paths, deduplicates shared blobs via Hea
   assert.equal(manifestV1.entities["ed-only"], undefined);
   assert.equal(manifestV1.entities["inst-1"], undefined);
   assert.equal(manifestV1.entities.cam.components.script, undefined);
+  assert.equal(manifestV1.entities["tiny-root"].components.script, undefined);
+  assert.equal((v1.warnings || []).some((w) => w.includes("initTinyAppRoot")), false);
   assert.equal(manifestV1.entities.slot.components.script.scripts.sdsTinyRootHandler.attributes.type, "TinyAPP");
   assert.equal(
     manifestV1.entities.slot.components.script.scripts.sdsTinyRootHandler.attributes.tinyAppUrl,

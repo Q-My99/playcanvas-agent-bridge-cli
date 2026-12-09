@@ -139,22 +139,66 @@ switch modes. For CLI use, call `pcbridge plugin call local-frontend install`, t
 `pcbridge plugin call local-frontend mode --target editor:<sceneId> --params '{"mode":"local"}'`.
 The published frontend build updates separately from the plugin package.
 
-## TinyApp Architecture, Packaging, and Runtime Constraints
+## TinyApp & TinyScene Architecture, Packaging, and Runtime Constraints
 
 A **TinyApp** is a hot-loadable PlayCanvas 3D content module built from a **Template Asset** and
 loaded dynamically at runtime by `tiny-runtime` (`TinyLuncher` / `TinyLoader` / `TinyRoot` /
-`sdsTinyRootHandler`):
+`sdsTinyRootHandler`). A **TinyScene** is an optional lightweight scene-level configuration
+(`tinyscene.json` + deduplicated `blobs/` + stable pointer `latest.json`) that carries scene render
+settings, skybox, lightmap parameters, `layers`/`layerOrder`, `batchGroups`, and pruned scene
+hierarchy for `TinyLuncher.init(pc, app, { scene })` or `TinyLuncher.loadScene(url)` without
+blocking startup.
 
-- **Bundle layout**: Published under `<prefix>/<buildSlug>/tinyapp.json` (serialized Template
-  entity hierarchy, sanitized dependency Asset descriptors, and optional `scriptUrl`),
+- **Editor scene hierarchy conventions (required)**:
+  - **Place all TinyApps under `TinyAppRoot`**: Every TinyApp / `sdsTinyRootHandler` entity in an
+    Editor scene **must** be placed inside the `TinyAppRoot` node (placing TinyApps outside
+    `TinyAppRoot` is unsupported).
+  - **Keep `TinyAppRoot` at identity transform**: `TinyAppRoot` must remain at `position: [0,0,0]`,
+    `rotation: [0,0,0]`, `scale: [1,1,1]`.
+  - **Zero-boilerplate Launch bootstrap**: `editor_dist/tiny-allinone.js` automatically registers
+    `CanvasFontPlugin` and initializes `$TinyLuncher` (`loadDefaultSkybox: false`) on
+    `app.once("start")` before entity script `initialize()` runs. New scenes do not need
+    `initTinyAppRoot.js` (any legacy `initTinyAppRoot` script is stripped automatically during
+    TinyScene packaging). Append `?hideEditorOnly=1` to a Launch URL to preview with `EditorOnly`
+    subtrees disabled.
+  - **Prefer `preload: false` for non-script assets**: Keep scripts (`tiny-allinone.js` and custom
+    scripts) as `preload: true`, and keep models, textures, materials, templates, and skyboxes as
+    `preload: false` so Launch closely matches online asynchronous loading.
+- **TinyApp bundle layout**: Published under `<prefix>/<buildSlug>/tinyapp.json` (serialized
+  Template entity hierarchy, sanitized dependency Asset descriptors, and optional `scriptUrl`),
   `<buildSlug>/gamescript.js` (merged non-`sds*` classic scripts compiled to **ES5**), and
   `<buildSlug>/<assetId>/<filename>` (primary files, texture variants, and font atlas pages).
-  `TinyLoader.loadTinyApp(url)` derives `baseUrl` two `/` levels above `tinyapp.json` and tags
-  loaded Assets with `tinyRoot.assetTag` for reference-counted disposal on `unLoad()`.
-- **Nested child TinyApps (`sdsTinyRootHandler`)**: During development, attach `sdsTinyRootHandler`
-  with `type: "testTemplate"` and `testTemplate: <childTemplateAssetId>`. Packaging automatically
-  publishes or reuses the child TinyApp and rewrites the entity's attributes to `type: "TinyAPP"`
-  and `tinyAppUrl: "<cdnUrl>/tinyapp.json"`.
+  `TinyLoader.loadTinyApp(url)` derives `baseUrl` two `/` levels above `tinyapp.json` (so
+  `<buildSlug>` must stay a single path segment) and tags loaded Assets with `tinyRoot.assetTag`
+  for reference-counted disposal on `unLoad()`.
+- **TinyScene bundle layout & rules**:
+  - Published under ASCII ID-only immutable paths `<prefix>/scenes/<sceneId>-v<version>/tinyscene.json`,
+    content-addressed shared blobs `<prefix>/scenes/blobs/<hash>.<ext>`, and optional stable
+    pointer `<prefix>/scenes/<sceneId>/latest.json`.
+  - **Camera**: Only a Camera entity tagged `"MainCamera"` replaces the runtime default camera
+    (default startkit `MainCamera` does not enable the `Skybox` layer; enable it explicitly only
+    when rendering skybox background).
+  - **Pruning & scripts**: Entities tagged `"EditorOnly"` and their entire subtrees are pruned;
+    `initTinyAppRoot` is always stripped; `sdsFlyCamera` is stripped by default (optional flag);
+    empty `script` components are removed. TinyScene never bundles custom script code (builtin
+    `sds*` attributes are preserved; other non-`sds*` scripts trigger preflight warnings).
+  - **Lightmapping & Skybox**: Lightmap settings are exported as parameters (runtime auto-baking is
+    deferred). Skybox envAtlas and face textures are uploaded with deduplication and loaded on
+    demand (PNG envAtlas only; legacy DDS triggers a warning).
+- **Nested `sdsTinyRootHandler` rules (R1–R5 & B1 — shared by TinyApp and TinyScene)**:
+  - **R1**: Children of an `sdsTinyRootHandler` entity are excluded from the parent bundle.
+  - **R2**: Non-`testTemplate` mode (`TinyAPP` / `gltf`) keeps its attributes and URL as-is.
+  - **R3**: `type: "testTemplate"` with `testTemplate: <assetId>` recursively publishes or reuses
+    the child Template as a TinyApp and rewrites the handler to `type: "TinyAPP"` + `tinyAppUrl`.
+  - **R4**: `type: "testTemplate"`, empty `testTemplate`, and **exactly one** child Template
+    instance packages that child as an independent TinyApp, preserves its relative
+    `childPosition`/`childRotation`, and rewrites the handler to `type: "TinyAPP"` + `tinyAppUrl`.
+    In Launch, `sdsTinyRootHandler` synchronously detaches/clones that child and drives
+    `loadCondition`, `showCondition`, `externalData`, and non-`preload` asset loading with accurate
+    `TinyRoot` state.
+  - **B1 (strict block)**: If an R4 child Template instance has unapplied overrides, preflight flags
+    it and packaging refuses to build until the overrides are Applied or Reverted.
+  - **R5 (reuse)**: Unchanged child Templates are reused across builds by content hash.
 - **Builtin `sds*` scripts**: Scripts prefixed with `sds` (`sdsTinyRootHandler`, `sdsEntityPicker`,
   `sdsAreaDetactor`, `sdsAudioPlayer`, `sdsVideoPlayer`, `sdsTween`, etc.) are registered by the
   host `tiny-runtime` and excluded from `gamescript.js` while keeping their entity `attributes`.
@@ -163,14 +207,17 @@ Choose the packaging path that matches the target Editor:
 
 1. **Self-hosted Editor backend.** Start with `pcbridge tinyapp status --target editor:<sceneId>`
    and check `supported` and `service.enabled`. Use the `pcbridge tinyapp` commands to publish
-   through the backend's storage settings.
-   The backend publishes to `<projectId>/<templateAssetId>-<templateName>-v<version>/tinyapp.json`.
+   Templates through the backend's storage settings.
+   The backend publishes TinyApps to `<projectId>/<templateAssetId>-<templateName>-v<version>/tinyapp.json`
+   and TinyScenes to `<projectId>/scenes/<sceneId>-v<version>/tinyscene.json` (plus `latest.json`,
+   manageable in the Editor **Settings → TINYSCENE** / `Root` inspector panels and Platform Web
+   `/project/<id>/tinyapps` / `/project/<id>/tinyscenes`).
    Uses server-configured OSS/COS + CDN (`TINYAPP_S3_*`) without local S3 keys, uploads directly
    from the backend without browser download/re-upload, reuses unchanged nested child TinyApps by
-   content hash, tracks version history per Template (also manageable at `/tinyapps` and
-   `/project/<id>/tinyapps` even after project deletion), and physically deletes OSS/COS objects
-   when a version is deleted:
+   content hash, tracks version history per Template/Scene even after project deletion, and
+   physically deletes unused OSS/COS objects when a version is deleted:
    ```bash
+   pcbridge tinyapp status --target editor:<sceneId>
    pcbridge tinyapp inspect --target editor:<sceneId> --template <template_asset_id>
    pcbridge tinyapp build --target editor:<sceneId> --template <template_asset_id> --label "v1 release" --wait
    pcbridge tinyapp list --target editor:<sceneId> --template <template_asset_id>
@@ -179,15 +226,17 @@ Choose the packaging path that matches the target Editor:
    ```
    If a build is still running after a wait timeout, check the returned build ID with `tinyapp get`
    or `tinyapp wait` before submitting another build.
-   Inside `pcbridge eval`, `editor.api.globals.tinyapps` (and `asset.inspectTinyApp()`,
-   `asset.buildTinyApp()`, `asset.listTinyAppBuilds()`, `asset.downloadTinyAppArchive()`) exposes
-   the same operations.
-2. **Local plugin.** Use `pcbridge plugin add tinyapp-builder` for `playcanvas.com` or when the
-   user manages an S3-compatible bucket. Configure `PCBRIDGE_S3_*` in a private `.env` at the workspace
-   root or in the mirrored project. Project values take precedence. Select a Template Asset and
-   use **pcbridge Tiny Builder** in Attributes, or run these commands with its ID.
+   Inside `pcbridge eval`, `editor.api.globals.tinyapps` (`inspect`, `buildAndWait`, `list`, `get`,
+   `delete`, `downloadTemplateArchive`) and `editor.api.globals.tinyscenes` (`status`, `inspect`,
+   `buildAndWait`, `list`, `publishPointer`, `delete`, `downloadSceneArchive`,
+   `downloadPublishedArchive`) expose the same operations.
+2. **Local plugin (`tinyapp-builder >= 1.1.0`).** Use `pcbridge plugin add tinyapp-builder` for
+   `playcanvas.com` or when the user manages an S3-compatible bucket. Configure `PCBRIDGE_S3_*` in a
+   private `.env` at the workspace root or in the mirrored project (project values take precedence).
+   Select a Template Asset for **pcbridge Tiny Builder** or run Template/Scene plugin actions:
    ```bash
    pcbridge plugin call tinyapp-builder start --target editor:<sceneId> --params '{"templateAssetId":"<id>"}'
+   pcbridge plugin call tinyapp-builder start-scene --target editor:<sceneId> --params '{"updatePointer":true}'
    pcbridge plugin call tinyapp-builder status --params '{"jobId":"<jobId>"}'
    ```
 

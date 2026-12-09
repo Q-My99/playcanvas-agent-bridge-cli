@@ -66,20 +66,35 @@ to inspect installed actions. For a local frontend on `playcanvas.com`, add `loc
 with `pcbridge plugin add local-frontend`. Use **Local Frontend** in the Editor toolbar to install
 or update the build and switch modes. Use `pcbridge-plugin-authoring` to create or change a plugin.
 
-## TinyApp packaging and runtime
+## TinyApp & TinyScene packaging and runtime
 
-- A TinyApp packages a Template Asset into `<prefix>/<buildSlug>/tinyapp.json`, ES5 `gamescript.js`
-  (excluding host-builtin `sds*` scripts while keeping their entity attributes), and dependency files
-  (rewriting nested `sdsTinyRootHandler` `testTemplate` slots to `type: "TinyAPP"` + `tinyAppUrl`).
+- **Scene hierarchy & Launch conventions**: Place every TinyApp / `sdsTinyRootHandler` node under
+  `TinyAppRoot` (outside `TinyAppRoot` is unsupported) and keep `TinyAppRoot` at `position: [0,0,0]`,
+  `rotation: [0,0,0]`, `scale: [1,1,1]`. `editor_dist/tiny-allinone.js` auto-initializes
+  `$TinyLuncher` + `CanvasFontPlugin` on `app.once("start")` (no `initTinyAppRoot.js` needed; legacy
+  `initTinyAppRoot` is auto-stripped on build; append `?hideEditorOnly=1` in Launch to hide
+  `EditorOnly` subtrees). Keep scripts `preload: true` and non-script assets `preload: false`.
+- **TinyApp & TinyScene**: A TinyApp packages a Template Asset into `<prefix>/<buildSlug>/tinyapp.json`,
+  ES5 `gamescript.js` (excluding builtin `sds*` scripts while keeping attributes), and dependency
+  files. A **TinyScene** (optional) packages scene render/skybox/lightmap settings, `layers`/`layerOrder`,
+  `batchGroups`, and pruned hierarchy into `<prefix>/scenes/<sceneId>-v<version>/tinyscene.json` +
+  deduplicated `blobs/` + stable pointer `latest.json` (tag main camera `"MainCamera"`, editor
+  references `"EditorOnly"`, strips `initTinyAppRoot` and optionally `sdsFlyCamera`, bundles no
+  custom script code).
+- **Nested `sdsTinyRootHandler` (R1–R5 & B1)**: Handler children are excluded from parent bundles;
+  `testTemplate` (explicit asset or single child Template instance with preserved relative
+  `childPosition`/`childRotation`) is auto-built/reused by content hash and rewritten to `TinyAPP` +
+  `tinyAppUrl`; unapplied overrides on an R4 child Template instance **block** packaging until
+  Applied or Reverted; in Launch, R4 single-child instances are synchronously detached/cloned and
+  driven by `sdsTinyRootHandler` state and conditions.
 - **Self-hosted Editor backend.** Check `supported` and `service.enabled` with
-  `pcbridge tinyapp status --target editor:<sceneId>`. Use `pcbridge help tinyapp` for commands to
-  build and manage versions using the backend's object storage.
-  The backend publishes to `<projectId>/<templateAssetId>-<templateName>-v<version>/tinyapp.json`.
-- **Local plugin.** For `playcanvas.com` or a user-managed S3-compatible bucket, add
-  `tinyapp-builder` with `pcbridge plugin add tinyapp-builder`. Configure `PCBRIDGE_S3_*` in a private
-  workspace or project `.env`, with project values taking precedence. Select a Template Asset and
-  use **pcbridge Tiny Builder** in Attributes, or inspect `start` and `status` with
-  `pcbridge plugin info tinyapp-builder`.
+  `pcbridge tinyapp status --target editor:<sceneId>`. Use `pcbridge help tinyapp` (or in `eval`:
+  `editor.api.globals.tinyapps` / `editor.api.globals.tinyscenes`) and Editor **Settings → TINYSCENE**
+  / `Root` panels to build and manage versions.
+- **Local plugin (`tinyapp-builder >= 1.1.0`).** For `playcanvas.com` or a user-managed S3-compatible
+  bucket, add `tinyapp-builder` with `pcbridge plugin add tinyapp-builder`, configure `PCBRIDGE_S3_*`
+  in a private workspace/project `.env` (project values take precedence), and call `start`,
+  `start-scene`, or `status` via `pcbridge plugin info tinyapp-builder`.
 - **Mini-Program vs Web constraints**: Mini-programs run on **Engine v1.77.0 + WebGL 1.0** (verify
   in Launch with `?version=1.77.0&device=webgl1`) and execute `gamescript.js` in **`eval5` (ES5
   only)**. Never use ESM `import`/`export`, `async`/`await`, or `function*` generators (`eval5`

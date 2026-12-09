@@ -1454,18 +1454,24 @@ export class BuilderManager {
         pruneEntitiesInPlace(entities, removeIds);
       }
 
-      // 剥离 sdsFlyCamera、移除 gsplat、收集非 sds* 脚本告警
+      // 始终剥离编辑态 initTinyAppRoot，按选项剥离 sdsFlyCamera，移除 gsplat，收集非 sds* 脚本告警
+      const stripTargets = new Set(["initTinyAppRoot"]);
+      if (stripFlyCamera) stripTargets.add("sdsFlyCamera");
       for (const ent of Object.values(entities)) {
         if (ent?.components?.gsplat) {
           delete ent.components.gsplat;
         }
         const scriptComp = ent?.components?.script;
         if (!scriptComp?.scripts || typeof scriptComp.scripts !== "object") continue;
-        if (stripFlyCamera && Object.prototype.hasOwnProperty.call(scriptComp.scripts, "sdsFlyCamera")) {
-          delete scriptComp.scripts.sdsFlyCamera;
-          if (Array.isArray(scriptComp.order)) {
-            scriptComp.order = scriptComp.order.filter((name) => name !== "sdsFlyCamera");
+        let removedAny = false;
+        for (const name of stripTargets) {
+          if (Object.prototype.hasOwnProperty.call(scriptComp.scripts, name)) {
+            delete scriptComp.scripts[name];
+            removedAny = true;
           }
+        }
+        if (removedAny && Array.isArray(scriptComp.order)) {
+          scriptComp.order = scriptComp.order.filter((name) => !stripTargets.has(name));
         }
         for (const scriptName of Object.keys(scriptComp.scripts)) {
           if (!scriptName.startsWith("sds")) {
