@@ -1,10 +1,10 @@
 {
   "id": "tinyapp-builder",
   "name": "Tiny Builder",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "apiVersion": 1,
   "minPcbridgeVersion": "0.7.0",
-  "description": "Build a PlayCanvas Template Asset into a TinyApp bundle and upload it to S3-compatible storage.",
+  "description": "Build a PlayCanvas Template Asset (TinyApp) or Scene (TinyScene) bundle and upload it to S3-compatible storage.",
   "node": "node/index.js",
   "page": {
     "editor": "page/editor.js"
@@ -15,7 +15,19 @@
       "params": {
         "templateAssetId": "Template Asset id (required).",
         "suffix": "Appended to the build name; ${time} expands to a timestamp.",
-        "prefix": "S3 key prefix; overrides PCBRIDGE_S3_PREFIX."
+        "prefix": "S3 key prefix; overrides PCBRIDGE_S3_PREFIX.",
+        "childStrategy": "Nested child TinyApp strategy: reuse-if-unchanged (default) | reuse-latest | force-rebuild."
+      }
+    },
+    "startScene": {
+      "description": "Start a TinyScene build job for the active Editor scene and upload tinyscene.json, deduplicated blobs, and optional latest.json pointer.",
+      "params": {
+        "prefix": "S3 key prefix; overrides PCBRIDGE_S3_PREFIX.",
+        "version": "Explicit positive integer version (optional; rejects overwriting an existing version).",
+        "stripFlyCamera": "Strip sdsFlyCamera debug script (boolean, default true).",
+        "updatePointer": "Update scenes/{sceneId}/latest.json pointer (boolean, default true).",
+        "childStrategy": "Nested child TinyApp strategy: reuse-if-unchanged (default) | reuse-latest | force-rebuild.",
+        "suffix": "Optional suffix for linked child TinyApp builds; ${time} expands to a timestamp."
       }
     },
     "status": {

@@ -6,6 +6,8 @@ export function activate(plugin) {
     workspace: plugin.workspace,
     collectDependencies: (target, assetId) =>
       plugin.callPage(target, "collectTemplateDependencies", { assetId }, 60000),
+    collectSceneDependencies: (target) =>
+      plugin.callPage(target, "collectSceneDependencies", {}, 60000),
   });
   plugin.onDispose(() => builder.close());
 
@@ -19,6 +21,21 @@ export function activate(plugin) {
     return builder.start(target, params.templateAssetId, {
       suffix: typeof params.suffix === "string" ? params.suffix : undefined,
       prefix: typeof params.prefix === "string" ? params.prefix : undefined,
+      childStrategy: typeof params.childStrategy === "string" ? params.childStrategy : undefined,
+    });
+  });
+
+  plugin.handle("startScene", (params, { target }) => {
+    if (!target || target.kind !== "editor") {
+      throw new Error("Tiny Builder requires a ready PlayCanvas Editor target.");
+    }
+    return builder.startScene(target, {
+      prefix: typeof params.prefix === "string" ? params.prefix : undefined,
+      version: params.version !== undefined ? Number(params.version) : undefined,
+      stripFlyCamera: params.stripFlyCamera === undefined ? true : Boolean(params.stripFlyCamera),
+      updatePointer: params.updatePointer === undefined ? true : Boolean(params.updatePointer),
+      childStrategy: typeof params.childStrategy === "string" ? params.childStrategy : undefined,
+      suffix: typeof params.suffix === "string" ? params.suffix : undefined,
     });
   });
 
