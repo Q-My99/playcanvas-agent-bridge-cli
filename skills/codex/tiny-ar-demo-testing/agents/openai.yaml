@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tiny AR Demo Testing"
+  short_description: "Headless Playwright testing for TinyScene and TinyApp bundles via Tiny AR Uni Demo."
+  default_prompt: "Test a published TinyScene or TinyApp URL in headless Playwright using the Tiny AR Uni Demo host, inspect window.__TINY_DEMO__.getState() and entities, and capture screenshots."

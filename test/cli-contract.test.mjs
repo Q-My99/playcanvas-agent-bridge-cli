@@ -141,7 +141,11 @@ test("install-skill installs and rediscovers shared skills in the user directory
       PCBRIDGE_SKIP_HOME_SKILL_PROBE: "0",
     },
   };
-  const paths = ["playcanvas-agent-bridge-cli", "pcbridge-plugin-authoring"].map((name) =>
+  const paths = [
+    "playcanvas-agent-bridge-cli",
+    "pcbridge-plugin-authoring",
+    "tiny-ar-demo-testing",
+  ].map((name) =>
     join(root, ".agents", "skills", name),
   );
 
@@ -185,6 +189,7 @@ test("install-skill supports a custom parent for shared and legacy agent install
   assert.equal(JSON.parse(shared.stdout).data[0].path, join(sharedParent, "playcanvas-agent-bridge-cli"));
   await access(join(sharedParent, "playcanvas-agent-bridge-cli", "SKILL.md"));
   await access(join(sharedParent, "pcbridge-plugin-authoring", "SKILL.md"));
+  await access(join(sharedParent, "tiny-ar-demo-testing", "SKILL.md"));
 
   const codex = await runCli(
     [cliPath, "install-skill", "--agent", "codex", "--path", "custom skills"],
@@ -195,6 +200,7 @@ test("install-skill supports a custom parent for shared and legacy agent install
   assert.equal(JSON.parse(codex.stdout).data[0].path, codexTarget);
   await access(join(codexTarget, "SKILL.md"));
   await access(join(root, "custom skills", "pcbridge-plugin-authoring", "SKILL.md"));
+  await access(join(root, "custom skills", "tiny-ar-demo-testing", "SKILL.md"));
 
   const cursorParent = join(root, "project", ".cursor", "rules");
   const cursor = await runCli(
@@ -206,6 +212,23 @@ test("install-skill supports a custom parent for shared and legacy agent install
   assert.equal(JSON.parse(cursor.stdout).data[0].path, cursorTarget);
   await access(cursorTarget);
   await access(join(cursorParent, "pcbridge-plugin-authoring.mdc"));
+  await access(join(cursorParent, "tiny-ar-demo-testing.mdc"));
+
+  const claudeParent = join(root, "project", ".claude", "skills");
+  const claude = await runCli(
+    [cliPath, "install-skill", "--agent", "claude", "--path", claudeParent],
+    options,
+  );
+  assert.equal(claude.status, 0, claude.stderr);
+  await access(join(claudeParent, "tiny-ar-demo-testing", "SKILL.md"));
+
+  const windsurfParent = join(root, "project", ".windsurf", "rules");
+  const windsurf = await runCli(
+    [cliPath, "install-skill", "--agent", "windsurf", "--path", windsurfParent],
+    options,
+  );
+  assert.equal(windsurf.status, 0, windsurf.stderr);
+  await access(join(windsurfParent, "tiny-ar-demo-testing.md"));
 
   const all = await runCli(
     [cliPath, "install-skill", "--agent", "all", "--path", join(root, "all")],

@@ -19,7 +19,7 @@
 
 2. Codex、Cursor 等读取 `~/.agents/skills` 的 Agent 执行 `pcbridge install-skill`。
    Claude Code 执行 `pcbridge install-skill --agent claude`。命令会打印
-   `playcanvas-agent-bridge-cli` 和 `pcbridge-plugin-authoring` 的安装路径。
+   `playcanvas-agent-bridge-cli`、`pcbridge-plugin-authoring` 和 `tiny-ar-demo-testing` 的安装路径。
 3. 运行 `pcbridge install-extension`，然后[在 Chrome 中加载命令打印的目录](#安装-chrome-插件)。
    Agent 代装时，请让用户完成 Chrome 中的操作。
 4. 在终端或常驻任务中运行 `pcbridge daemon start --workspace /path/to/my-playcanvas-workspace`，
@@ -438,8 +438,8 @@ eval 提供通过兼容 resolver 选择的 Engine V1/V2 `runtimeApp`。
 
 ## Agent 技能
 
-`pcbridge install-skill` 会在 `~/.agents/skills/` 下安装 `playcanvas-agent-bridge-cli/SKILL.md`
-和 `pcbridge-plugin-authoring/SKILL.md`。需要安装到当前项目时，在项目根目录执行以下命令。
+`pcbridge install-skill` 会在 `~/.agents/skills/` 下安装 `playcanvas-agent-bridge-cli/SKILL.md`、
+`pcbridge-plugin-authoring/SKILL.md` 和 `tiny-ar-demo-testing/SKILL.md`。需要安装到当前项目时，在项目根目录执行以下命令。
 
 ```bash
 pcbridge install-skill --path .agents/skills

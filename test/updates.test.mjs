@@ -255,7 +255,7 @@ test("update status, meta.updates, and one-click pcbridge update converge CLI, s
   assert.equal(await readFile(installMarkerFile, "utf8"), "9.9.9");
   assert.equal(applyRes.body.data.extensionReloadTriggered, true);
   assert.deepEqual(reloadRequests, [{ reloadTabs: true }]);
-  assert.equal(applyRes.body.data.skillsRefreshed, 2);
+  assert.equal(applyRes.body.data.skillsRefreshed, 3);
   assert.equal(applyRes.body.data.daemonRestartTriggered, true);
 
   // Verify custom skill file was refreshed and extension directory was generated

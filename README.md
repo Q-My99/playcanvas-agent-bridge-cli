@@ -19,7 +19,7 @@ Run the setup on the machine where Chrome and PlayCanvas are open. It requires B
 
 2. Run `pcbridge install-skill` for Codex, Cursor, and other agents that read `~/.agents/skills`.
    For Claude Code, run `pcbridge install-skill --agent claude`. The command prints the paths to
-   `playcanvas-agent-bridge-cli` and `pcbridge-plugin-authoring`.
+   `playcanvas-agent-bridge-cli`, `pcbridge-plugin-authoring`, and `tiny-ar-demo-testing`.
 3. Run `pcbridge install-extension` and [load the printed directory in Chrome](#install-the-chrome-extension).
    Ask the user to complete the Chrome step if you are installing on their behalf.
 4. Run `pcbridge daemon start --workspace /path/to/my-playcanvas-workspace` in a terminal or
@@ -461,8 +461,8 @@ leaf projection first, then bounded `--max-depth`, `--max-items`, or `--max-keys
 
 ## Agent skills
 
-`pcbridge install-skill` installs `playcanvas-agent-bridge-cli/SKILL.md` and
-`pcbridge-plugin-authoring/SKILL.md` under `~/.agents/skills/`. To install in the current project,
+`pcbridge install-skill` installs `playcanvas-agent-bridge-cli/SKILL.md`,
+`pcbridge-plugin-authoring/SKILL.md`, and `tiny-ar-demo-testing/SKILL.md` under `~/.agents/skills/`. To install in the current project,
 run this from its root.
 
 ```bash

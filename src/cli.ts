@@ -1026,7 +1026,11 @@ async function installSkill(args: Args): Promise<Envelope> {
 
   async function installOneTarget(targetItem: InstalledSkillTarget): Promise<void> {
     const { agent } = targetItem;
-    for (const skill of ["playcanvas-agent-bridge-cli", "pcbridge-plugin-authoring"]) {
+    for (const skill of [
+      "playcanvas-agent-bridge-cli",
+      "pcbridge-plugin-authoring",
+      "tiny-ar-demo-testing",
+    ]) {
       const path = installedSkillPath(targetItem, skill);
       const source = join(root, "skills", agent === "shared" ? "codex" : agent, basename(path));
       if (agent === "cursor" || agent === "windsurf") {
