@@ -20,13 +20,16 @@
     "dist",
     "extension",
     "plugins",
+    "!plugins/*/node_modules/**",
+    "!plugins/*/.gitattributes",
     "skills",
     "README.md",
     "README.zh-CN.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "bun -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && bun -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
+    "build": "bun run build:custom-tools && bun -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && bun -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
+    "build:custom-tools": "bun run --cwd plugins/custom-tools build",
     "check": "tsc -p tsconfig.json --noEmit",
     "check:version": "bun scripts/check-version.mjs",
     "version:bump": "bun scripts/check-version.mjs --bump",

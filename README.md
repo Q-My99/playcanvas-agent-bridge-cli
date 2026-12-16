@@ -261,6 +261,18 @@ access, so add only plugins you trust.
 Use the [installed `pcbridge-plugin-authoring` skill](#agent-skills) to develop plugins. It covers
 the manifest and both runtime APIs.
 
+### Custom Tools for digital humans
+
+From a checkout containing the plugin, run `pcbridge plugin add ./plugins/custom-tools --link`
+at the repository root. The Editor bundle is included. After pulling a new revision, run
+`pcbridge plugin reload custom-tools`. When the official catalog or your installed CLI package
+includes it, you can also install by name with `pcbridge plugin add custom-tools`.
+
+Open **Custom → 标品数字人自动化配置** in the scene viewport. Drop a character folder from
+Assets to inspect the model, animations and facial tracks. Generation uses the current project,
+branch and scene. The project must provide the Tiny Runtime scripts for the chosen workflow.
+See the [plugin guide](plugins/custom-tools/README.md) for prerequisites and build instructions.
+
 ### Local Editor frontend
 
 For `playcanvas.com` projects, add the official `local-frontend` plugin with

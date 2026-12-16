@@ -1,0 +1,227 @@
+import { pinyin } from 'pinyin-pro';
+import {decisions} from './conflicts.js';
+import {advanced,DRIVER,modeOf} from './mouth.js';
+import {workflowErrors,canExplain} from './workflow.js';
+
+export const TEMPLATE_DIR = 'template';
+export const BASE = ['idle', 'walk', 'run', 'explain', 'stop', 'start'];
+export const SHAPES = ['jawOpen', 'eyeBlinkLeft', 'eyeBlinkRight'];
+export const defaults = {
+  walkSpeed: 2, runSpeed: 4, defaultMouthSpeed: 1, blendShapeScale: 3,
+  smoothFactor: 10, gain: 0.8, mouthSpeed: 3, pitch: 0, yaw: 180, roll: 0, scale: 1
+};
+export const facingYaw={'+Z':180,'-Z':0,'+X':90,'-X':-90};
+export const modelRotation=({pitch=0,yaw=180,roll=0})=>[pitch,yaw,roll];
+
+// Treat facial capabilities independently. A missing set of targets is
+// different from a failed model load, which must not strip existing scripts.
+export function facePolicy(s) {
+  const names=s.shapes?.names||[];
+  const mouth=names.includes('jawOpen');
+  const eyes=names.includes('eyeBlinkLeft') && names.includes('eyeBlinkRight');
+  const standard=s.mouthDriveMode==='standard';
+  const lip=!advanced(s) && !!s.lip && (!standard || mouth);
+  const blink=eyes && (s.blink??standard);
+  const realtime=lip && (!standard || s.realtime!==false);
+  const sound=realtime || (lip && s.keepSound===true);
+  const order=['sdsAudioPlayer','sdsAssistant'];
+  if (advanced(s)) order.push(DRIVER);
+  if (lip) order.push('sdsLipSync');
+  if (blink) order.push('blinkEyes');
+  const autoExplain=!!s.autoExplain && canExplain(s);
+  if(autoExplain)order.push('ctExplainOnSpeech');
+  return {standard,mouth,eyes,lip,blink,sound,realtime,order,autoExplain};
+}
+const aliases = {
+  idle: ['待机', '站立'], walk: ['走路', '行走'], run: ['跑步'],
+  explain: ['talk', '讲解', '说话'], stop: ['到达', '庆祝'],
+  start: ['入场', '出场'], think: ['思考'], listen: ['倾听']
+};
+
+export function templateName(value) {
+  return value.normalize('NFKC').replace(/\p{Script=Han}+/gu, chars =>
+    pinyin(chars, { toneType: 'none', type: 'array', v: true })
+      .map(s => s.charAt(0).toUpperCase() + s.slice(1)).join('')
+  ).replace(/[^a-zA-Z0-9]/g, '');
+}
+export const validName = name => /^[A-Za-z0-9]+$/.test(name);
+const clean = value => String(value).trim().replace(/^[“"']+|[”"']+$/g, '').replace(/\.(glb|fbx|gltf)$/i, '').trim();
+const lower = value => clean(value).toLowerCase();
+
+export function catalog(all, id) {
+  const folder = all.find(x => x.id === id && x.type === 'folder');
+  if (!folder) throw Error('请选择当前工程中的 Assets 文件夹');
+  // Imported voice copies include placeholder model derivatives and must not
+  // participate in source ranking or automatic animation matching.
+  const reserved=new Set(all.filter(x=>x.type==='folder' && x.name==='CTJawFree').map(x=>x.id));
+  if (reserved.has(id) || folder.path.some(i=>reserved.has(i))) throw Error('请选择原始角色目录，CTJawFree 是口型副本目录');
+  const items = all.filter(x => x.path.includes(id) && !x.path.some(i=>reserved.has(i)));
+  const byId = new Map(all.map(x => [x.id,x]));
+  const models = items.filter(x => x.type === 'model');
+  const clips = items.filter(x => x.type === 'animation');
+  for (const x of [...models,...clips]) {
+    const source=byId.get(Number(x.source));
+    const file=source?.name || [...x.path].reverse().map(i=>byId.get(i)?.name).find(n=>/\.fbx$/i.test(n));
+    if (file && /\.fbx$/i.test(file)) x.fbx=clean(file);
+  }
+  const labels = [lower(folder.name),lower(folder.name.split(/[_-]/).at(-1))].filter(Boolean);
+  const matched = models.filter(x => labels.includes(lower(x.name)));
+  const common = models.filter(x => ['model','skin','body'].includes(lower(x.name)));
+  const idleModels=models.filter(x=>lower(x.fbx||'')==='idle');
+  const pick = matched.length ? matched : common.length ? common : idleModels.length?idleModels:models;
+  const model = pick.length === 1 ? pick[0] : null;
+  const role = matched.length === 1 ? clean(matched[0].name) : clean(folder.name);
+  const animation = items.find(x => x.type === 'folder' && x.path.at(-1) === id && lower(x.name) === 'animation');
+  const targets=items.filter(x=>x.path.at(-1)===id && x.name.toLowerCase()===TEMPLATE_DIR);
+  const folders=targets.filter(x=>x.type==='folder');
+  if (folders.length>1) throw Error('存在多个同名 template 子目录，请先整理目录');
+  const templateFolder=folders[0]||null;
+  if (!templateFolder && targets.length) throw Error('template 名称已被其他资源占用，请先改名');
+  function path(x) {
+    return [...x.path.map(i => byId.get(i)?.name || i), x.name].join('/');
+  }
+  return {folder,models,clips,role,model,templateFolder,graphFolder:animation || folder,byId,path};
+}
+
+export function mapping(clips) {
+  const extra = [...new Set(clips.flatMap(x => [lower(x.name),lower(x.fbx||'')]).filter(k => /^(idle|stop|explain)([2-9]|\d{2,})$/.test(k)))];
+  const result = [];
+  for (const key of [...BASE,'think','listen',...extra.sort()]) {
+    let matches = clips.filter(x => clean(x.name) === key);
+    if (!matches.length) matches = clips.filter(x => lower(x.name) === key);
+    if (!matches.length) matches = clips.filter(x => aliases[key]?.includes(lower(x.name)));
+    const fromFile=!matches.length;
+    if (fromFile) matches=clips.filter(x=>x.fbx && lower(x.fbx)===key);
+    if (!matches.length) matches=clips.filter(x=>x.fbx && aliases[key]?.includes(lower(x.fbx)));
+    if (!matches.length && !BASE.includes(key)) continue;
+    const clip = matches.length === 1 ? matches[0] : null;
+    result.push({key,loop:key !== 'start',id:clip?.id || 0,
+      ambiguous: matches.length > 1, fallback: !matches.length && key !== 'idle',
+      fromFile:!!clip && fromFile,alias: !!clip && !fromFile && lower(clip.name) !== key});
+  }
+  return result;
+}
+
+export function resolveRows(rows) {
+  const idle = rows.find(r => r.key === 'idle')?.id;
+  return rows.map(r => ({...r,id:r.fallback ? idle : r.id}));
+}
+
+export function inspectModel(resource) {
+  if (!resource) throw Error('模型未加载');
+  const instances = resource.morphInstances?.length ? resource.morphInstances :
+    (resource.meshInstances || []).map(m => m.morphInstance).filter(Boolean);
+  const groups = instances.map(i => {
+    const targets = i.morph?.targets ?? i.morph?._targets;
+    if (!Array.isArray(targets)) throw Error('无法读取 Morph Target');
+    return targets.map(t => t.name);
+  });
+  return {groups, names: [...new Set(groups.flat())]};
+}
+
+export function check(s) {
+  const errors = [], warnings = [], conflicts=[];
+  const c = s.catalog;
+  if (!c) return {errors:['请先拖入角色目录'],warnings,conflicts};
+  errors.push(...workflowErrors(s));
+  if (!s.role.trim()) errors.push('请输入角色名');
+  if (!validName(s.name)) errors.push('Template 名只能包含英文字母和数字');
+  if (!c.models.some(x => x.id === s.modelId)) errors.push('请选择主模型');
+  else if (!s.confirmed) errors.push('多个模型，请确认主模型');
+  const keys = new Set(['START','ANY','END','__proto__','constructor','prototype']);
+  for (const r of resolveRows(s.rows)) {
+    if (!/^[\p{L}\p{N}_-]+$/u.test(r.key) || keys.has(r.key)) errors.push('状态名重复、为空或含无效字符 ' + r.key);
+    keys.add(r.key);
+    if (!c.clips.some(x => x.id === r.id)) errors.push(r.key + (r.ambiguous ? ' 有多个候选，请指定' : ' 缺少动画'));
+    else if (r.fallback) warnings.push(r.key + ' 使用 idle');
+    else if (r.alias) warnings.push(r.key + ' 使用别名');
+  }
+  for (const key of BASE) if (!keys.has(key)) errors.push('缺少状态 ' + key);
+  const policy=facePolicy(s);
+  const needsJaw=advanced(s)?s.rows.some(r=>modeOf(s,r)!=='animation'):policy.lip;
+  if (!s.shapes) (needsJaw||policy.standard ? errors : warnings).push(s.shapeError || '模型表情待检查');
+  else {
+    for (const shape of s.workflow==='art'?[]:SHAPES) {
+      if (!s.shapes.names.includes(shape)) (shape === 'jawOpen' && needsJaw ? errors : warnings).push('缺少 ' + shape);
+    }
+    if (s.shapes.names.includes('jawOpen') && !s.shapes.groups[0]?.includes('jawOpen'))
+      warnings.push('首个 Morph Instance 无 jawOpen，需验证助手口型');
+  }
+  for (const [key,value] of Object.entries(s.params)) {
+    if (!Number.isFinite(value) || (!['pitch','yaw','roll'].includes(key) && value < 0) || (key === 'scale' && !value))
+      errors.push('参数无效 ' + key);
+  }
+  for (const x of c.byId.values()) {
+    if (x.type==='template' && x.path.at(-1)===c.folder.id && x.name.toLowerCase()===s.name.toLowerCase()) {
+      warnings.push('原目录的旧模板 #'+x.id+' 保留，输出到 '+(c.templateFolder?.name||TEMPLATE_DIR)+' 子目录');
+    }
+    if (x.type === 'template' && c.templateFolder && x.path.at(-1) === c.templateFolder.id && x.name.toLowerCase() === s.name.toLowerCase()) {
+      conflicts.push(x);
+    }
+    if (x.type === 'animstategraph' && x.path.at(-1) === c.graphFolder.id && x.name.toLowerCase() === graphName(s).toLowerCase()) {
+      conflicts.push(x);
+    }
+  }
+  const decision=decisions(s,conflicts);
+  errors.push(...decision.errors);
+  return {errors,warnings,conflicts,plan:decision.plan};
+}
+export const graphName = s => s.name + '_AnimStateGraph';
+
+export function graph(rows) {
+  const states = {}, transitions = {}, parameters = {};
+  ['START','ANY','END'].forEach((name,id) => {
+    states[id] = {id,name,nodeType:id+3,posX:id===1?440:30,posY:[70,360,220][id]};
+  });
+  const ordered = [...rows].sort((a,b) => Number(b.key==='start') - Number(a.key==='start'));
+  const idle = ordered.findIndex(r => r.key === 'idle') + 3;
+  transitions[0] = {from:0,to:3,conditions:{},defaultTransition:true,edgeType:1};
+  let next=1, param=0;
+  ordered.forEach(({key:name,loop},i) => {
+    const id=i+3;
+    const angle=2*Math.PI*(i-1)/(ordered.length-1);
+    const radius=Math.max(1,(ordered.length-1)/9);
+    states[id] = {id,name,loop,speed:1,nodeType:i?0:1,
+      posX:i ? Math.round(440 + 360*radius*Math.sin(angle)) : 225,
+      posY:i ? Math.round(360 - 280*radius*Math.cos(angle)) : 70};
+    if (!i) states[id].defaultState = true;
+    else {
+      parameters[param++]={name,type:'TRIGGER',value:false};
+      transitions[next++]={from:1,to:id,edgeType:3,exitTime:0,interruptionSource:'NONE',
+        conditions:{0:{parameterName:name,predicate:'EQUAL_TO',value:true}}};
+    }
+    if (!i || (!loop && id !== idle))
+      transitions[next++]={from:id,to:idle,edgeType:1,exitTime:1,interruptionSource:'NONE',conditions:{}};
+  });
+  return {states,parameters,transitions,layers:{0:{name:'Base',blendType:'OVERWRITE',weight:1,
+    states:Object.keys(states).map(Number),transitions:Object.keys(transitions).map(Number)}}};
+}
+
+export function components(s,graphId,guid,getDefault) {
+  const policy=facePolicy(s);
+  const {walkSpeed,runSpeed,defaultMouthSpeed,blendShapeScale,smoothFactor,gain,mouthSpeed} = s.params;
+  const script = attributes => ({enabled:true,attributes});
+  const scripts = {sdsAudioPlayer:script({slots:[]}),sdsAssistant:script({walkSpeed,runSpeed,defaultMouthSpeed,blendShapeScale})};
+  const animationAssets = Object.fromEntries(resolveRows(s.rows).map(r => ['Base:'+r.key,{asset:r.id}]));
+  const data = {
+    model:{...getDefault('model'),type:'asset',asset:s.modelId,mapping:{}},
+    anim:{...getDefault('anim'),stateGraphAsset:graphId,animationAssets,activate:true,speed:1,rootBone:null}
+  };
+  if (advanced(s)) {
+    if (!s.mouthConfig?.profileV1) throw Error('口型配置未通过预检');
+    scripts[DRIVER]=script(s.mouthConfig);
+  } else if (policy.lip) {
+    scripts.sdsLipSync = script({slotName:'assistant',morphName:'jawOpen',smoothFactor,gain,mouthSpeed,
+      debug:false,useSimpleCycle:!policy.realtime,fallbackAudioPlayerEntity:guid});
+  }
+  if (policy.blink) scripts.blinkEyes=script({
+    rightEyeMorphName:'eyeBlinkRight',leftEyeMorphName:'eyeBlinkLeft',blinkDelay:0.1,blinkDuration:0.3,blinkLoop:1.2
+  });
+  if (policy.autoExplain) scripts.ctExplainOnSpeech=script({slotName:'assistant',releaseDelay:0.12});
+  if (policy.sound) {
+    const sound = getDefault('sound');
+    data.sound = {...sound,positional:false,enabled:true,slots:{1:{...sound.slots?.[1],name:'assistant',autoPlay:false,loop:false}}};
+  }
+  data.script = {...getDefault('script'),enabled:true,order:Object.keys(scripts),scripts};
+  return data;
+}
