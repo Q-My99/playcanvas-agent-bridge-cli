@@ -1,0 +1,218 @@
+<!doctype html><meta charset="utf-8"><title>Custom Tools · Edge integration test</title>
+<style>body{margin:0;background:#1e2224;color:white}main{position:relative;width:100%;height:100vh}</style>
+<main></main>
+<script>
+const config={project:{id:91001,name:'其他工程'},scene:{id:177376}};
+window.config=config;
+const observer=data=>({get:key=>key.split('.').reduce((o,k)=>o?.[k],data), data});
+const db=new Map(), tree=new Map(),drops=new Map(), log=[];
+function entry(id,type,name,path=[],data={}) {
+  const a=observer({id,type,name,path,data});db.set(id,a);return a;
+}
+const folder=entry(1,'folder','傣族园_猫多哩');
+entry(10,'folder','Scripts');
+let driver,blink,explain;
+entry(2,'folder','Animation',[1]);entry(3,'model','"猫多哩"',[1,2]);entry(4,'model','idle',[1]);
+['idle','walk','run','talk','Introduce to the left'].forEach((key,i)=>entry(i+5,'animation',key,[1,2]));
+const globals={
+  projectId:91001,
+  realtime:{scenes:{current:{id:91002,loaded:true,uniqueId:'live',data:{name:'当前场景',entities:{root:{parent:null}}}}}},
+  assets:{list:()=>[...db.values()],get:id=>db.get(id),
+    createFolder:async x=>{
+      if(x.folder!==folder||x.name!=='template'||db.has(20))throw Error('输出目录不正确');
+      return entry(20,'folder',x.name,[1]);
+    },
+    createScript:async o=>{
+      if (o.filename==='ctExplainOnSpeech.js' && o.text.includes("pc.createScript('ctExplainOnSpeech')")) {
+        explain=entry(14,'script',o.filename,[10],{scripts:{ctExplainOnSpeech:{attributes:{slotName:{type:'string'},releaseDelay:{type:'number'}}}}});
+        const get=explain.get;explain.get=k=>k==='file.hash'?'test':get(k);return explain;
+      }
+      if (o.filename==='BlinkEyes.js' && o.text.includes("pc.createScript('blinkEyes')")) {
+        blink=entry(13,'script',o.filename,[10],{scripts:{blinkEyes:{attributes:{leftEyeMorphName:{type:'string'},rightEyeMorphName:{type:'string'}}}}});
+        const get=blink.get;blink.get=k=>k==='file.hash'?'test':get(k);return blink;
+      }
+      if(o.folder.get('id')!==10||!o.text.includes("pc.createScript('ctMouthDriver')"))throw Error('驱动源码未内嵌');
+      driver=entry(12,'script',o.filename,[10],{scripts:{ctMouthDriver:{attributes:{profileV1:{type:'string'},mouthDriveMode:{type:'string'}}}}});
+      const get=driver.get;driver.get=k=>k==='file.hash'?'test':get(k);
+      return driver;
+    },
+    createAnimStateGraph:async x=>{log.push(x.name);return entry(21,'animstategraph',x.name,[1,2],x.data);},
+    createTemplate:async x=>{
+      log.push(x.name);
+      const m=structuredClone(x.entity.data.children[0]);
+      x.entity.data.template_ent_ids={[m.resource_id]:'copy'};
+      const cfg=m.components.script.scripts.ctMouthDriver.attributes;
+      const profile=JSON.parse(cfg.profileV1);
+      if(cfg.mouthDriveMode!=='hybrid'||profile.curves.length!==1||profile.states[1].mode!=='animation'||
+         m.components.model.asset!==3||m.components.anim.animationAssets['Base:explain'].asset!==8)
+         throw Error('混合配置或资源出现偏差');
+      x.entity.data.template_id=22;
+      if(x.folder!==db.get(20))throw Error('未在 template 中创建');
+      return entry(22,'template',x.name,[1,20],{entities:{copy:m}});
+    }},
+  entities:{root:observer({resource_id:'root'}),list:()=>[...tree.values()],get:id=>tree.get(id),create:data=>{
+    if(data.parent!==globals.entities.root)throw Error('未绑定到实时场景根节点');
+    data.parent=data.parent.get('resource_id');
+    for(const o of [data,...data.children])tree.set(o.resource_id,observer(o));
+    return tree.get(data.resource_id);
+  }},
+  branchId:'main',selection:{items:[folder],set(items){this.items=items;}},schema:{components:{getDefaultData:()=>({})}}
+};
+tree.set('root',globals.entities.root);
+const grid=document.createElement('div');
+grid.style.cssText='position:fixed;top:0;right:0;height:80px;width:100px;overflow:auto';
+document.body.append(grid);
+const panel={assets:db,activeView:{dom:grid},collapsed:true,searchInput:{value:'other'},
+  dropdownType:{value:'texture'},_foldersIndex:{1:{},2:{},20:{}},_gridIndex:{}};
+for (const id of [3,5,22]) {
+  const dom=document.createElement('div');
+  dom.style.cssText='margin-top:180px;height:30px';
+  grid.append(dom);
+  panel._gridIndex[id]={dom,selected:true};
+}
+const editor={api:{globals},call:(key,o,callback)=>{
+  if(key==='layout.assets')return panel;
+  if(key==='assets:panel:currentFolder')panel.currentFolder=o;
+  if(key==='layout.viewport')return {dom:document.querySelector('main')};
+  if(key==='layout.toolbar.scene')return {dom:{innerText:'测试场景'}};
+  if(key==='drop:target'){drops.set(o.ref,o);return {destroy:()=>drops.delete(o.ref)};}
+  if(key==='scripts:parse')return callback(null,{});
+  if(key==='assets:scripts:assetByScript')return o==='ctMouthDriver'?driver:o==='blinkEyes'?blink:o==='ctExplainOnSpeech'?explain:{get:()=>true};
+  return true;
+}};
+const pc={guid:{create:()=>crypto.randomUUID()}},plugin={onDispose:fn=>plugin.dispose=fn};
+const face={morph:{targets:['jawOpen','eyeBlinkLeft','eyeBlinkRight'].map(name=>({name}))}};
+const runtimeApp={assets:{get:id=>id===4?{type:'model',resource:{morphInstances:[],meshInstances:[]}}:id===3?
+  {type:'model',resource:{morphInstances:[face],meshInstances:[{node:{name:'head'},morphInstance:face}]}}:
+  {type:'animation',resource:{duration:1,inputs:[{data:[0,.5,1]}],outputs:[{data:[0,id===8?.8:0,0]}],
+    curves:[{paths:[{entityPath:['head'],propertyPath:['weight.0']}],input:0,output:0,interpolation:1}]}}
+}};
+const bundle=document.createElement('script');
+const send=data=>fetch(location.pathname+'/report',{method:'POST',body:JSON.stringify(data)});
+bundle.src=location.pathname+'.js';
+bundle.onload=async()=>{
+  const check=(ok,msg)=>{if(!ok) throw Error(msg);};
+  try{
+    const $=k=>document.querySelector('[data-ui="'+k+'"]');
+    const current=()=>document.querySelector('[data-tab][aria-selected="true"]')?.dataset.tab;
+    const tab=id=>{
+      document.querySelector('[data-tab="'+id+'"]').click();
+      check(current()===id && document.querySelectorAll('[data-pane]:not([hidden])').length===1,'分区切换异常 '+id);
+    };
+    $('toggle').click();$('open').click();
+    check($('panel').dataset.stage==='empty' && $('chosen').getClientRects().length,'空白拖入页未显示');
+    $('chosen').click();
+    await new Promise(done=>setTimeout(done,80));
+    check($('name').value==='MaoDuoLi','默认拼音不符');
+    check(!db.has(20)&&$('output').textContent.includes('/template/MaoDuoLi'),'预检写入资源或目录异常');
+    check($('scene').textContent.includes('91002')&&$('instancePath').textContent.includes('当前场景 / Root / 猫多哩'),'没有读取实时场景');
+    check($('generate').disabled,'多候选未确认');
+    check(current()==='person' && $('folder').getClientRects().length,'未默认选中角色分区');
+    const reveal=async(button,id,parent)=>{
+      button.click();
+      await new Promise(done=>setTimeout(done,100));
+      check(panel.currentFolder===db.get(parent) && panel._foldersIndex[parent].parentsOpen,'父目录未打开');
+      check(globals.selection.items[0]===db.get(id),'资源选择不正确');
+      const r=panel._gridIndex[id].dom.getBoundingClientRect(), v=grid.getBoundingClientRect();
+      check(r.top>=v.top && r.bottom<=v.bottom,'资源没有滚入可见区域 '+[id,r.top,r.bottom,v.top,v.bottom,grid.scrollTop,document.visibilityState].join('/'));
+    };
+    await reveal($('locate'),3,2);
+    check(!panel.collapsed && !panel.searchInput.value && panel.dropdownType.value==='all','未清除冲突筛选');
+    tab('motion');
+    await reveal($('rows').firstElementChild.querySelector('button'),5,2);
+    $('status').click();
+    check(current()==='person','底部提示没有定位未确认模型');
+    $('confirm').click();
+    $('status').click();
+    check(current()==='voice','底部提示没有定位未选工作流');
+    check($('basis').textContent.includes('两种均可') && $('generate').disabled,'双重匹配时应先选择流程');
+    $('art').click();
+    check($('autoExplain').checked && !$('installExplain').hidden,'缺少语音动作联动选项');
+    $('installExplain').click();await new Promise(done=>setTimeout(done,90));
+    check(explain && $('installExplain').hidden && $('standardPreview').textContent.includes('ctExplainOnSpeech'),'联动脚本未注册');
+    $('autoExplain').click();
+    check(!$('standardPreview').textContent.includes('ctExplainOnSpeech'),'未能关闭自动讲解');
+    check(!$('artReview').textContent.includes('需要') && $('legacyRepair').hidden &&
+      $('standardPreview').textContent.includes('ctMouthDriver') && !$('standardPreview').textContent.includes('blinkEyes'),'保留美术关键帧失败');
+    tab('person');$('model').value='4';$('model').dispatchEvent(new Event('change'));
+    await new Promise(done=>setTimeout(done,100));
+    check($('voice').disabled && !$('artReview').hidden && $('generate').disabled &&
+      !$('standardPreview').textContent.includes('ctMouthDriver'),'没有表情时需人工确认');
+    tab('voice');$('artChecked').click();
+    check(!$('generate').disabled,'确认静态面部后应允许生成');
+    tab('person');$('model').value='3';$('model').dispatchEvent(new Event('change'));
+    await new Promise(done=>setTimeout(done,100));
+    check($('generate').disabled && $('basis').textContent.includes('两种均可'),'更换模型后需重选');
+    tab('voice');$('voice').click();
+    check($('mode').value==='standard' && $('standardPreview').textContent.includes('sdsAudioPlayer → sdsAssistant → sdsLipSync → blinkEyes'),'标品默认脚本顺序错误');
+    check($('realtime').checked && $('standardPreview').textContent.includes('Positional 关闭'),'实时分析配置错误');
+    $('installBlink').click();await new Promise(done=>setTimeout(done,90));
+    check(blink && $('installBlink').hidden,'眨眼脚本未解析');
+    $('realtime').click();check(!$('standardPreview').textContent.includes('+ Sound'),'关闭分析后仍预挂 Sound');
+    $('keepSound').click();check($('standardPreview').textContent.includes('Positional 关闭')&&!$('realtime').checked,'独立保留非空间音频失败');
+    tab('person');$('facing').value='-Z';$('facing').dispatchEvent(new Event('change'));
+    check($('orientation').textContent.includes('(0, 0, 0)'),'原始 -Z 不应翻转');
+    tab('voice');$('mode').value='hybrid';$('mode').dispatchEvent(new Event('change'));
+    await new Promise(done=>setTimeout(done,100));
+    check($('mode').value==='hybrid' && $('tracks').textContent.includes('1 段有效开合'),'美术口型分析失败');
+    check($('generate').disabled,'缺少驱动时未阻止生成');
+    $('install').click();
+    await new Promise(done=>setTimeout(done,80));
+    check($('generate').disabled && driver,'未验证宿主却已允许生成');
+    $('hostReady').click();
+    tab('motion');
+    const override=$('rows').children[1].querySelector('.strategy');
+    override.value='animation';override.dispatchEvent(new Event('change'));
+    tab('person');$('name').value='猫多哩_11';$('name').dispatchEvent(new Event('input'));
+    check($('generate').disabled,'中文校验失效');
+    $('convert').click();
+    check($('name').value==='MaoDuoLi11','拼音修正失败');
+    const layout=[];
+    for(const width of [1011,760,680,480,360]){
+      document.querySelector('main').style.width=width+'px';
+      await new Promise(done=>setTimeout(done,60));
+      for(const id of ['person','voice','motion','output']){
+        tab(id);
+        check($('form').scrollWidth<=$('form').clientWidth+1,'横向溢出 '+id+' @'+width);
+        check($('folder').getClientRects().length,'资源目录被隐藏');
+      }
+      layout.push([width,$('body').clientWidth,$('body').scrollWidth]);
+    }
+    check(override.value==='animation' && $('confirm').checked && $('name').value==='MaoDuoLi11','切换分区丢失配置');
+    tab('motion');
+    check(!$('generate').disabled,$('status').textContent);
+    $('generate').click();
+    await new Promise(done=>setTimeout(done,180));
+    const status=$('status').textContent;
+    check(current()==='output','生成结果未切到输出页');
+    check(log[1]==='MaoDuoLi11' && status.includes('生成成功'),status);
+    await reveal($('result'),22,20);
+    tab('motion');$('rescan').click();
+    await new Promise(done=>setTimeout(done,120));
+    tab('voice');$('voice').click();tab('output');
+    check($('conflicts').querySelectorAll('.conflict').length===2 && $('generate').disabled,'未阻止未选择的重名操作');
+    for (const action of ['backup','rename','overwrite','remove']) {
+      const all=$('conflicts').querySelector('select');
+      all.value=action;
+      all.dispatchEvent(new Event('change'));
+      check($('conflicts').querySelectorAll('[aria-pressed=true]').length===2,'统一选择失败');
+      if(action==='rename'){
+        const input=[...$('conflicts').querySelectorAll('input')].find(x=>!x.value.includes('_'));
+        input.value='测试_1';input.dispatchEvent(new Event('input'));
+        check($('generate').disabled,'旧模板改名未限制特殊字符');
+        input.value='MaoDuoLiOld2';input.dispatchEvent(new Event('input'));
+      }
+      check(!$('generate').disabled,$('report').textContent);
+      $('generate').click();
+      check(!$('review').hidden && $('reviewText').textContent.includes('#22'),'缺少资源核对');
+      $('cancel').click();
+      check(current()==='output','退回冲突列表失败');
+      check($('review').hidden && log.length===2,'取消时意外写入');
+    }
+    plugin.dispose();
+    check(!drops.size && !document.querySelector('.custom-tools-host'),'卸载残留');
+    await send({ok:true,engine:navigator.userAgent,layout,status,log,remainingDrops:drops.size});
+  }catch(e){await send({ok:false,error:e.message});}
+};
+document.head.append(bundle);
+</script>

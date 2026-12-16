@@ -1,0 +1,763 @@
+import css from './panel.css' with { type:'text' };
+import { view, icon } from './view.js';
+import { TEMPLATE_DIR, BASE, SHAPES, mapping, resolveRows, defaults, check, graphName, templateName, validName, facePolicy, facingYaw, modelRotation } from './core.js';
+import {workflows,chooseWorkflow,needsReview,canExplain} from './workflow.js';
+import { bridge } from './bridge.js';
+import {summary} from './conflicts.js';
+import {conflictView} from './conflict-view.js';
+import {advanced,MODES,KIND,mouthConfig,modeOf,sourceFor} from './mouth.js';
+
+function mount() {
+  const config=window.config;
+  if (!config?.project?.id || editor.isCodeEditor===true || !editor.api.globals.entities) return;
+  const api=bridge(editor,pc,runtimeApp,config);
+  const viewport=editor.call('layout.viewport')?.dom;
+  if (!viewport) return;
+  const host=document.createElement('div');
+  host.className='custom-tools-host';
+  // Only static markup is parsed. Resource names always use textContent or value.
+  host.innerHTML=view;
+  const style=document.createElement('style');
+  style.textContent=css;
+  host.append(style);
+  viewport.append(host);
+  const el=Object.fromEntries([...host.querySelectorAll('[data-ui]')].map(x=>[x.dataset.ui,x]));
+  const globalEvents=new AbortController();
+  let state=null, busy=false, disposed=false, drag=null, loading, result=null;
+  let trackCheck,navigation;
+  const renderConflicts=conflictView(el.conflicts,api,locate,refresh,text=>status(text,'bad'));
+  const tabs=[...el.nav.querySelectorAll('[data-tab]')];
+  const panes=[...el.form.querySelectorAll('[data-pane]')];
+  let page='person',issueTarget=null,flashTimer,marked;
+  const offsets={};
+  function showPage(key,reset=false){
+    clearMark();
+    if(!reset)offsets[page]=el.form.scrollTop;
+    page=key;
+    for(const pane of panes)pane.hidden=pane.dataset.pane!==key;
+    for(const tab of tabs){
+      const active=tab.dataset.tab===key;
+      tab.tabIndex=active?0:-1;tab.setAttribute('aria-selected',String(active));
+    }
+    el.form.scrollTop=reset?0:offsets[key]||0;
+  }
+  tabs.forEach((tab,index)=>{
+    tab.onclick=()=>showPage(tab.dataset.tab);
+    tab.onkeydown=e=>{
+      const next={ArrowRight:index+1,ArrowDown:index+1,ArrowLeft:index-1,ArrowUp:index-1,Home:0,End:tabs.length-1}[e.key];
+      if(next===undefined)return;
+      e.preventDefault();
+      const t=tabs[(next+tabs.length)%tabs.length];t.click();t.focus();
+    };
+  });
+  function clearMark(){
+    clearTimeout(flashTimer);marked?.classList.remove('ct-flash');marked=null;
+  }
+  function jump(target){
+    if(!target || busy || !el.review.hidden)return;
+    const pane=target.closest('[data-pane]');
+    if(!pane)return;
+    showPage(pane.dataset.pane);
+    const details=target.closest('details');
+    if(details)details.open=true;
+    target.scrollIntoView({block:'nearest',inline:'nearest'});
+    marked=target;
+    target.classList.add('ct-flash');
+    flashTimer=setTimeout(clearMark,1350);
+    if(target.matches('input,button,select')&&!target.disabled) target.focus({preventScroll:true});
+  }
+  el.form.addEventListener('pointerdown',clearMark);
+  el.form.addEventListener('input',clearMark);
+  function markIssues(s,errors,conflicts){
+    const problems=[];
+    function add(target,text){problems.push({target,text});}
+    if(!s.role.trim())add(el.role,'填写角色名称');
+    if(!validName(s.name))add(el.name,'模板名只能使用英文字母和数字');
+    if(!s.modelId || !s.catalog.models.some(x=>x.id===s.modelId))add(el.model,'选择主模型');
+    else if(!s.confirmed)add(el.confirmBox,'确认主模型');
+    if(s.shapeError)add(el.retry,'重新检测模型表情');
+    if(!s.workflow && s.evidence)add(el.flow,'选择口型工作流');
+    if(needsReview(s) && !s.artChecked)add(el.artReview,'核对面部表现');
+    for(const field of ['installExplain','installBlink','install'])
+      if(!el[field].hidden && el[field].parentElement?.closest('[hidden]:not([data-pane])')==null)
+        add(el[field],el[field].textContent);
+    if(advanced(s)&&!s.hostReady)add(el.hostReady.closest('label'),'核实小程序宿主兼容性');
+    if(s.trackError)add(el.retry,'重新检测动画');
+    for (const name of ['pitch','yaw','roll','mouthScale','release']) {
+      const field=el[name];
+      if(!field.closest('[hidden]:not([data-pane])') && (!field.value || !field.validity.valid))
+        add(field,'检查数值范围');
+    }
+    for (const label of [...el.params.children,...el.modelParams.children]){
+      if(!label.hidden && errors.includes('参数无效 '+label.title)) add(label.querySelector('input'),'检查'+label.textContent);
+    }
+    const seen=new Set();
+    resolveRows(s.rows).forEach((row,i)=>{
+      if(!row.id || !row.key || seen.has(row.key) || !/^[\p{L}\p{N}_-]+$/u.test(row.key))
+        add(el.rows.children[i],'检查动画 '+(row.key||'名称'));
+      seen.add(row.key);
+    });
+    if(conflicts.length && (conflicts.some(a=>!s.choices[a.id])||errors.some(e=>/副本|重名|新名称|旧模板|已占用/.test(e))))
+      add(el.conflicts,'处理同名资源');
+    if(errors.length&&!problems.length)add(el.report,errors[0]);
+    for(const tab of tabs){
+      const n=problems.filter(p=>p.target.closest('[data-pane]')?.dataset.pane===tab.dataset.tab).length;
+      const badge=tab.querySelector('.ct-count');
+      badge.textContent=n;badge.hidden=!n;
+      tab.title=n?n+' 项待处理':'';
+    }
+    issueTarget=errors.length?problems[0]?.target:el.report;
+    return problems[0]?.text;
+  }
+  const staticDrops=[], rowDrops=[];
+  function release(group) { for (const handle of group.splice(0)) handle?.destroy?.(); }
+  function drop(ref,type,callback,group=staticDrops) {
+    if (!ref || !editor.call('editor:dropManager')) return;
+    const idOf=data=>Number(data?.id || (data?.ids?.length===1 && data.ids[0]));
+    const handle=editor.call('drop:target',{ref,
+      filter:(kind,data)=>{
+        if (busy || disposed || el.panel.hidden || !el.review.hidden || !['asset.'+type,'assets'].includes(kind)) return false;
+        if (editor.api.globals.assets.get(idOf(data))?.get('type')!==type) return false;
+        if (!ref.getClientRects().length || ref.closest('[hidden]')) return false;
+        const a=ref.getBoundingClientRect(), b=(ref===el.folder ? el.body : el.form).getBoundingClientRect();
+        return a.top>=b.top && a.bottom<=b.bottom;
+      },
+      drop:(_,data)=>queueMicrotask(()=>{ if (!disposed && !busy) attempt(()=>callback(idOf(data))); })
+    });
+    if (handle) group.push(handle);
+  }
+  function status(text,kind='') {
+    el.status.textContent=text;
+    el.status.disabled=busy||!state||!el.review.hidden;
+    el.status.title=text;
+    el.status.className='progress grow ell '+kind;
+  }
+  function attempt(fn) {
+    try { fn(); } catch(error) { status(error.message,'bad'); }
+  }
+  function locate(id) {
+    navigation?.abort();
+    navigation=new AbortController();
+    attempt(()=>api.locate(id,navigation.signal,msg=>status(msg,'warn')));
+  }
+  function menu(open) {
+    el.open.hidden=!open;
+    el.toggle.setAttribute('aria-expanded',String(open));
+  }
+  function place(left,top) {
+    const x=viewport.clientWidth-el.panel.offsetWidth,y=viewport.clientHeight-el.panel.offsetHeight;
+    el.panel.style.left=Math.max(0,Math.min(left??x/2,x))+'px';
+    el.panel.style.top=Math.max(0,Math.min(top??y/2,y))+'px';
+  }
+  function close() {
+    if (busy) return;
+    resetReview();
+    navigation?.abort();
+    clearMark();
+    el.panel.hidden=true;
+    menu(false);
+    loading?.abort();
+    trackCheck?.abort();trackCheck=null;
+    loading=null;
+    state=null; result=null;
+    release(rowDrops); release(staticDrops);
+    el.rows.replaceChildren();
+    el.body.inert=false;
+    issueTarget=null;
+  }
+  function showScene() {
+    const target=api.destination();
+    el.scene.textContent=el.scene.title=target?target.project+' #'+target.projectId+' / '+target.name+' #'+target.sceneId:'等待当前场景加载';
+    return target;
+  }
+  function open() {
+    menu(false);
+    if (!el.panel.hidden) { el.chosen.focus(); return; }
+    showScene();
+    el.panel.dataset.stage='empty';
+    el.panel.hidden=false;
+    place();
+    el.form.hidden=true;
+    el.report.hidden=true;
+    el.conflicts.hidden=true;
+    el.result.hidden=true;
+    el.cancel.textContent='取消';
+    el.path.textContent='拖入角色文件夹';
+    el.path.title='';el.folder.title='';
+    el.chosen.textContent='使用选中的文件夹';
+    el.count.textContent='从 Assets 面板拖入目录，自动识别模型和动画。';
+    el.generate.disabled=true;
+    status('每次配置一个角色，扫描不会修改资源');
+    drop(el.folder,'folder',scan);
+    drop(el.model,'model',id=>chooseModel(id,true));
+    el.panel.tabIndex=-1;el.panel.focus({preventScroll:true});
+  }
+  el.toggle.onclick=()=>menu(el.open.hidden);
+  el.open.onclick=()=>attempt(open);
+  el.close.onclick=close;
+  el.cancel.onclick=()=>{
+    if (el.review.hidden) return close();
+    resetReview();refresh();jump(el.conflicts);
+  };
+  const outside=e=>{ if (!host.contains(e.target)) menu(false); };
+  document.addEventListener('pointerdown',outside,{capture:true,signal:globalEvents.signal});
+  document.addEventListener('keydown',e=>{
+    if (e.key==='Escape' && (!el.open.hidden || !el.panel.hidden)) {
+      e.stopPropagation(); if (!el.open.hidden) menu(false); else el.cancel.click();
+    }
+  },{capture:true,signal:globalEvents.signal});
+  for (const type of ['keydown','keyup','mousedown','pointerdown','click','dblclick','wheel','contextmenu'])
+    host.addEventListener(type,e=>e.stopPropagation());
+  el.handle.onpointerdown=e=>{
+    if (e.button!==0 || e.target.closest('button')) return;
+    drag=[e.clientX-el.panel.offsetLeft,e.clientY-el.panel.offsetTop];
+    el.handle.setPointerCapture(e.pointerId);
+  };
+  el.handle.onpointermove=e=>{ if (drag) place(e.clientX-drag[0],e.clientY-drag[1]); };
+  el.handle.onlostpointercapture=()=>{drag=null;};
+  const resize=new ResizeObserver(()=>{ if (!el.panel.hidden) place(el.panel.offsetLeft,el.panel.offsetTop); });
+  resize.observe(viewport);
+  const unload=editor.on?.('scene:unload',()=>{
+    if (state) state.context='';
+    close();
+  });
+  plugin.onDispose(()=>{
+    clearMark();navigation?.abort();
+    trackCheck?.abort();
+    unload?.unbind?.();
+    disposed=true; loading?.abort(); globalEvents.abort(); resize.disconnect();
+    release(rowDrops); release(staticDrops); host.remove();
+  });
+
+  function selected(type) {
+    const items=editor.api.globals.selection.items;
+    if (items.length===1 && items[0].get('type')===type) return Number(items[0].get('id'));
+    if (type==='folder' && items.length===0) {
+      const a=editor.call('assets:panel:currentFolder');
+      if (a?.get('type')==='folder') return Number(a.get('id'));
+    }
+    throw Error(type==='folder'?'请在 Assets 选中一个文件夹':'请在 Assets 选中一个主模型');
+  }
+  el.chosen.onclick=()=>attempt(()=>scan(selected('folder')));
+  el.replace.onclick=()=>attempt(()=>chooseModel(selected('model'),true));
+  el.locate.onclick=()=>locate(state.modelId);
+  el.model.onchange=()=>attempt(()=>chooseModel(Number(el.model.value),true));
+  el.confirm.onchange=()=>{ state.confirmed=el.confirm.checked; refresh(); };
+  el.role.oninput=()=>{
+    state.role=el.role.value;
+    if (!state.edited) el.name.value=state.name=templateName(state.role);
+    refresh();
+  };
+  el.name.oninput=()=>{ state.edited=true;state.name=el.name.value;refresh(); };
+  el.convert.onclick=()=>{
+    const s=state;
+    const fromField=s.edited && !validName(el.name.value) && el.name.value;
+    s.edited=!!fromField;
+    el.name.value=s.name=templateName(fromField || s.role);
+    refresh();
+  };
+  el.lip.onchange=()=>{state.lip=el.lip.checked;refresh();};
+  el.blink.onchange=()=>{state.blink=el.blink.checked;refresh();};
+  el.realtime.onchange=()=>{state.realtime=el.realtime.checked;refresh();};
+  el.keepSound.onchange=()=>{state.keepSound=el.keepSound.checked;refresh();};
+  el.facing.onchange=()=>{
+    const value=el.facing.value;
+    if (value!=='custom')Object.assign(state.params,{pitch:0,yaw:facingYaw[value],roll:0});
+    for(const key of ['pitch','yaw','roll'])el[key].value=state.params[key];
+    refresh();
+  };
+  for(const key of ['pitch','yaw','roll'])el[key].oninput=()=>{
+    state.params[key]=el[key].valueAsNumber;refresh();
+  };
+  el.repair.onchange=()=>{state.repair=el.repair.checked;refresh();};
+  el.mode.onchange=()=>{
+    state.mouthDriveMode=el.mode.value;
+    refresh();
+  };
+  for(const field of ['hz','mouthScale','release']) {
+    el[field].oninput=()=>{state[field]=field==='hz'?Number(el.hz.value):el[field].valueAsNumber;refresh();};
+  }
+  for(const field of ['compensate','spectrum','hostReady'])
+    el[field].onchange=()=>{state[field]=el[field].checked;refresh();};
+  el.install.onclick=()=>installScript('ctMouthDriver');
+  el.installBlink.onclick=()=>installScript('blinkEyes');
+  el.installExplain.onclick=()=>installScript('ctExplainOnSpeech');
+  el.autoExplain.onchange=()=>{state.autoExplain=el.autoExplain.checked;refresh();};
+  async function installScript(name) {
+    if(busy || !state)return;
+    const original=state;
+    busy=true;el.body.inert=true;el.generate.disabled=el.close.disabled=el.cancel.disabled=true;
+    status('正在创建或解析 '+name+'…');
+    let error;
+    try{await api.installDriver(original,name);}catch(e){error=e.message;}
+    finally{
+      busy=false;el.body.inert=false;el.close.disabled=el.cancel.disabled=false;
+      if (!disposed && state===original) {
+        refresh();
+        if(error){status(error,'bad');el.report.textContent=error;issueTarget=el.report;}
+      }
+    }
+  };
+  el.select.onchange=()=>{state.select=el.select.checked;};
+  el.retry.onclick=()=>chooseModel(state.modelId,state.confirmed);
+  el.add.onclick=()=>{
+    state.rows.push({key:'',id:0,loop:false,custom:true});
+    renderRows(); refresh();
+    el.rows.lastElementChild.querySelector('input').focus();
+  };
+  el.rescan.onclick=()=>attempt(()=>{
+    state.choices={};
+    const c=api.scan(state.catalog.folder.id);
+    state.catalog=c;state.rows=mapping(c.clips);
+    showCatalog();
+    chooseModel(c.models.some(x=>x.id===state.modelId)?state.modelId:0,state.confirmed);
+  });
+  el.status.onclick=()=>jump(result?el.report:issueTarget||el.report);
+  el.result.onclick=()=>{ if (result) locate(result.id); };
+  function addOption(select,text,value,title) {
+    const option=new Option(text,String(value));
+    option.title=title || text; select.add(option);
+  }
+  function showCatalog() {
+    const c=state.catalog;
+    el.path.title=c.path(c.folder);
+    el.path.textContent=c.folder.name;
+    el.folder.title='从 Assets 拖入新的角色目录，或选中文件夹后点击切换';
+    el.chosen.textContent='切换到选中目录';
+    el.count.textContent=c.models.length+' 个模型 · '+c.clips.length+' 个动画';
+    el.model.replaceChildren();
+    addOption(el.model,'选择主模型或从 Assets 拖入',0);
+    for (const x of c.models) addOption(el.model,x.name.replace(/^[“"']+|[”"']+$/g,'')+'  ·  #'+x.id,x.id,c.path(x));
+    el.confirmBox.hidden=c.models.length<=1;
+    renderRows();
+  }
+  function scan(id) {
+    const target=showScene();
+    if(!target)throw Error('当前场景尚未加载，请稍后再选目录');
+    const c=api.scan(id);
+    result=null;
+    state={context:target.key,catalog:c,role:c.role,name:templateName(c.role),edited:false,choices:{},
+      workflow:'',mouthDriveMode:'passthrough',blink:false,realtime:true,keepSound:false,hz:20,mouthScale:1,release:0.12,compensate:true,spectrum:false,hostReady:false,
+      lip:true,repair:true,select:true,rows:mapping(c.clips),params:{...defaults}};
+    el.mode.value=state.mouthDriveMode;
+    el.facing.value='+Z';
+    for(const key of ['hz','mouthScale','release'])el[key].value=state[key];
+    for(const key of ['compensate','spectrum','hostReady'])el[key].checked=state[key];
+    const firstScan=el.panel.dataset.stage==='empty';
+    el.panel.dataset.stage='loaded';
+    el.form.hidden=false;
+    showPage('person',true);
+    for(const k of Object.keys(offsets))delete offsets[k];
+    for(const details of el.form.querySelectorAll('details'))details.open=false;
+    if (firstScan) place();
+    el.role.value=state.role; el.name.value=state.name;
+    el.lip.checked=el.repair.checked=el.select.checked=true;
+    el.result.hidden=true;
+    el.cancel.textContent='取消';
+    el.params.replaceChildren();el.modelParams.replaceChildren();
+    const labels={scale:'模型缩放',walkSpeed:'行走速度',runSpeed:'跑步速度',defaultMouthSpeed:'默认嘴速',
+      blendShapeScale:'表情倍率',smoothFactor:'口型平滑',gain:'口型增益',mouthSpeed:'口型速度'};
+    for (const [key,value] of Object.entries(defaults)) {
+      if (!labels[key]) continue;
+      const label=document.createElement('label'),input=document.createElement('input');
+      label.append(labels[key],input); label.title=key;
+      input.type='number';input.value=value;input.step='any';
+      input.oninput=()=>{ state.params[key]=input.valueAsNumber;refresh(); };
+      (['scale','walkSpeed','runSpeed'].includes(key)?el.modelParams:el.params).append(label);
+    }
+    showCatalog();
+    chooseModel(c.model?.id || 0,c.models.length===1);
+    el.form.scrollTop=0;
+  }
+  async function detect(s,id,controller) {
+    try {
+      const shapes=await api.shapes(id,controller.signal);
+      if (!controller.signal.aborted) s.shapes=shapes;
+    } catch(e) { if (!controller.signal.aborted) s.shapeError='无法验证 · '+e.message; }
+    finally {
+      if (loading===controller && !controller.signal.aborted) { loading=null; refresh(); }
+    }
+  }
+  function chooseModel(id,confirmed) {
+    const s=state, c=s.catalog, m=c.models.find(x=>x.id===id);
+    if (id && !m) throw Error('请使用当前角色目录内的 Model');
+    trackCheck?.abort();trackCheck=null;
+    s.trackKey=null;s.conflicting=[];s.analysis={};s.trackError='';
+    s.evidence=null;chooseWorkflow(s,'');syncChoice(s);
+    loading?.abort(); loading=null;
+    s.modelId=id; s.shapes=null; s.shapeError='';
+    el.model.value=String(id);
+    el.confirm.checked=s.confirmed=!!id && confirmed;
+    el.confirm.disabled=el.locate.disabled=el.retry.disabled=!id;
+    el.source.textContent=el.source.title=m?c.path(m)+'  ·  来源 '+(c.byId.get(Number(m.source))?.name || '直接导入'):'请选择主模型';
+    if (m) {
+      loading=new AbortController();
+      detect(s,id,loading);
+    }
+    refresh();
+  }
+  function renderRows() {
+    release(rowDrops);
+    el.rows.replaceChildren();
+    const s=state,c=s.catalog;
+    for (const r of s.rows) {
+      const div=document.createElement('div');
+      div.className='row';
+      const key=document.createElement(r.custom?'input':'span');
+      if (r.custom) {
+        key.placeholder='自定义状态';key.value=r.key;
+        key.oninput=()=>{r.key=key.value.trim();refresh();};
+      } else key.textContent=r.key;
+      if(!r.custom){
+        const label=({idle:'待机',walk:'行走',run:'跑步',explain:'讲解',stop:'到达',start:'入场',think:'思考',listen:'倾听'})[r.key];
+        if(typeof label==='string'){
+          const english=document.createElement('small');
+          english.textContent=r.key;key.textContent=label;key.append(english);
+        }
+      }else key.setAttribute('aria-label','自定义状态名');
+      const sel=document.createElement('select');
+      sel.setAttribute('aria-label',r.key+' 动画');
+      addOption(sel,'请选择动画',0);
+      if (r.key!=='idle' && !r.custom) addOption(sel,'跟随 idle','idle');
+      for (const a of c.clips) addOption(sel,a.name+'  ·  #'+a.id,a.id,c.path(a));
+      sel.value=r.fallback?'idle':String(r.id);
+      function assign(v) {
+        if (Number(v) && !c.clips.some(x=>x.id===Number(v))) throw Error('请拖入当前角色目录内的动画');
+        sel.value=String(v);
+        Object.assign(r,{id:Number(v)||0,fallback:v==='idle',ambiguous:false,alias:false,fromFile:false,manual:true});
+        refresh();
+      }
+      sel.onchange=()=>assign(sel.value);
+      const loop=document.createElement('input');
+      loop.type='checkbox';loop.checked=r.loop;loop.title='循环播放';
+      loop.onchange=()=>{r.loop=loop.checked;refresh();};
+      const info=document.createElement('span'),loc=document.createElement('button');
+      info.className='match';
+      loc.innerHTML=icon('locate');loc.title='在 Assets 中定位';
+      loc.setAttribute('aria-label','定位 '+(r.key||'动画'));
+      loop.setAttribute('aria-label',(r.key||'自定义动画')+' 循环播放');
+      loc.onclick=()=>locate(r.fallback?s.rows[0].id:r.id);
+      const strategy=document.createElement('select');
+      strategy.className='strategy';strategy.title='动作口型策略';strategy.setAttribute('aria-label',(r.key||'自定义动画')+' 口型策略');
+      addOption(strategy,'继承默认','');
+      for(const [value,label]of Object.entries(MODES))addOption(strategy,label,value);
+      strategy.value=r.mode||'';
+      strategy.onchange=()=>{r.mode=strategy.value;refresh();};
+      div.append(key,sel,loop,info,strategy,loc);
+      if (!BASE.includes(r.key) || r.custom) {
+        const del=document.createElement('button');
+        del.innerHTML=icon('close');del.title='移除此状态';del.setAttribute('aria-label','移除 '+(r.key||'自定义动作'));
+        del.onclick=()=>{s.rows.splice(s.rows.indexOf(r),1);renderRows();refresh();};
+        div.append(del);
+      }
+      el.rows.append(div);
+      drop(sel,'animation',assign,rowDrops);
+    }
+  }
+  function choose(route) {
+    const s=state;
+    if (!s?.evidence || (route==='voice' && !s.evidence.jaw)) return;
+    if (s.workflow!==route || (s.evidence.both && !s.chosen)) {
+      chooseWorkflow(s,route,true);
+      syncChoice(s);
+    }
+    refresh();
+  }
+  function syncChoice(s) {
+    el.mode.value=s.workflow==='voice'?s.mouthDriveMode:'standard';
+    el.repair.checked=s.repair;
+    el.artChecked.checked=s.artChecked;
+    el.carrier.replaceChildren();
+    addOption(el.carrier,'使用原模型与动画，不复制其他模板',0);
+    for (const item of s.evidence?.templates||[]) {
+      addOption(el.carrier,item.name+' #'+item.id+' · '+(item.scripts.join(' / ')||'材质或子节点'),item.id);
+    }
+    el.rows.querySelectorAll('.strategy').forEach(x=>{x.value='';});
+  }
+  el.voice.onclick=()=>choose('voice');
+  el.art.onclick=()=>choose('art');
+  el.artChecked.onchange=()=>{ state.artChecked=el.artChecked.checked;refresh(); };
+  el.carrier.onchange=()=>attempt(()=>{
+    const id=Number(el.carrier.value);
+    state.sourceId=id;
+    state.sourceStamp=id?api.stamp(id):null;
+    state.artChecked=false;el.artChecked.checked=false;refresh();
+  });
+
+  function analyze(s) {
+    if (!s.shapes || !s.modelId) return;
+    const ids=[...new Set(resolveRows(s.rows).map(r=>r.id).filter(Boolean))].sort((a,b)=>a-b);
+    const key=JSON.stringify([s.modelId,s.hz,ids]);
+    if(s.trackKey===key)return;
+    trackCheck?.abort();
+    const ctrl=trackCheck=new AbortController();
+    const previous=s.evidence;
+    s.trackKey=key;s.analysis={};s.trackError='';s.conflicting=[];
+    s.evidence=null;
+    api.inspect(s,ctrl.signal).then(info=>{
+      if (ctrl.signal.aborted || s!==state) return;
+      s.evidence=info;s.analysis=info.analysis;
+      s.conflicting=ids.filter(id=>s.analysis[id]?.kind!=='missing');
+      if(!previous || previous.stamp!==info.stamp) {
+        chooseWorkflow(s,info.automatic);
+        syncChoice(s);
+      }
+    }).catch(e=>{if (!ctrl.signal.aborted) s.trackError=e.message;})
+      .finally(()=>{if (trackCheck===ctrl && !ctrl.signal.aborted) {trackCheck=null;refresh();}});
+  }
+  function flowView(s) {
+    const info=s.evidence;
+    const art=s.workflow==='art',voice=s.workflow==='voice';
+    const pending=!info||!s.workflow;
+    el.voice.disabled=!info?.jaw;el.art.disabled=!info;
+    el.art.setAttribute('aria-pressed',String(art && !!info));
+    el.voice.setAttribute('aria-pressed',String(voice && !!info));
+    el.carrierBox.hidden=!art||!info?.templates.length;
+    el.artReview.hidden=!art||!info||!needsReview(s);
+    el.speechOptions.hidden=!art||!info;
+    if (art && !canExplain(s)) s.autoExplain=false;
+    el.autoExplain.disabled=!canExplain(s);
+    el.autoExplain.checked=!!s.autoExplain && canExplain(s);
+    el.installExplain.hidden=!el.autoExplain.checked||api.driverStatus('ctExplainOnSpeech').ready;
+    el.explainHint.textContent=!canExplain(s)?'请先为讲解绑定独立的 talk 或 explain 动画。':
+      s.autoExplain?'播放语音时从待机切到讲解，停音后回到待机。需要宿主支持随包脚本。':'由业务侧调用 playAnim 切换动作。';
+    el.voiceModes.hidden=!voice||pending;
+    el.eyeOptions.hidden=!voice||pending;
+    el.basis.classList.toggle('warn',pending||needsReview(s)&&!s.artChecked);
+    el.basis.textContent=!info?'等待检测':info.both&&!s.chosen?'两种均可，请选择':needsReview(s)?s.artChecked?'已人工确认':'待人工确认':s.chosen?'已手动选择':'已自动识别';
+    const messages=[];
+    if(!info) messages.push(s.trackError||s.shapeError||(trackCheck?'检查已映射动画的实际关键帧…':'请先选择主模型'));
+    else {
+      const names=info.keyed.map(id=>s.catalog.byId.get(id)?.name||id);
+      if (info.jaw && names.length) messages.push('模型有 jawOpen，'+names.join('、')+' 中也有手 K 口型。');
+      else if (!info.jaw) messages.push('模型缺少 jawOpen，仅可使用美术动画。');
+      else messages.push('检测到 jawOpen，动画中没有明显的嘴部开合。');
+      if(info.signals.length)messages.push('动画线索：'+info.signals.join('、')+'。');
+      if(info.materials.length)messages.push('相关材质：'+info.materials.join('、')+'。材质名不能证明会切帧。');
+      if(info.issues.length)messages.push('动画待核实：'+info.issues.join('、')+'。可选择 B 复核原始表现。');
+      else if(pending)messages[0]+='请选择这次生成时使用的方式。';
+      if(art) {
+        messages.push(info.jaw?'保留原动画，使用纯动画策略阻止语音改写嘴部。':'保留模型、材质和原动作，不挂嘴部驱动，不自动制作 UV 切帧。');
+        if(info.templates.length)messages.push('如面部依赖现有模板的脚本或材质，请选择来源。提供不同模板名可另存。');
+        if(needsReview(s))messages.push('请确认播放效果。静态贴图不会自行说话。');
+      } else if(voice && names.length) messages.push('当前使用语音控制嘴部。');
+    }
+    el.reason.className='report '+(info?.issues?.length?'warn':'muted');
+    el.reason.textContent=messages.join('\n');
+  }
+
+  function checkTracks(s,errors,warnings) {
+    el.tracks.hidden=false;
+    if(!s.evidence){
+      el.tracks.textContent=s.trackError||(trackCheck?'正在检测动画…':'等待模型与动画');
+      el.tracks.className='report '+(s.trackError?'bad':'muted');
+      if(s.trackError)errors.unshift(s.trackError);
+      return;
+    }
+    el.tracks.hidden=!s.workflow;
+    if(!s.workflow || s.workflow==='art') {
+      el.tracks.textContent=!s.workflow?'请先在上方选择输出流程。':'保留原始模型和动画。不会创建 CTJawFree 副本或添加程序眨眼。';
+      el.tracks.className='report muted';
+      return;
+    }
+    const rows=resolveRows(s.rows);
+    let text='动画未占用 jawOpen',kind='ok';
+    if (advanced(s)) {
+      const source=sourceFor(rows,s.analysis);
+      const clips=Object.values(s.analysis);
+      const count=clips.filter(a=>a.curve).length;
+      text='已分析 '+clips.length+' 段 · '+count+' 段有效开合';
+      if (source && rows.some(r=>modeOf(s,r)==='hybrid')) {
+        text+=' · 通用曲线 '+source.key+' / '+s.catalog.byId.get(source.id)?.name+' · '+s.analysis[source.id].count+' B（原始采样）';
+      } else if (!source && rows.some(r=>modeOf(s,r)==='hybrid')) {
+        kind='warn';text+=s.compensate?' · 将使用代码补偿':' · 请绑定带开合的讲解动画';
+      }
+      if (rows.every(r=>r.id)) {
+        try { mouthConfig(s,rows,s.analysis); } catch(e) { errors.push(e.message);kind='bad';text=e.message; }
+      }
+    } else if (s.conflicting.length) {
+      kind='warn';
+      const list=s.conflicting.map(id=>s.catalog.byId.get(id)?.name||id).join('、');
+      text=list+' 共 '+s.conflicting.length+' 段动画控制 jawOpen。'+(s.repair?
+        '生成时移除副本的张嘴曲线，并按需配套生成模型副本，保留眨眼和其他动作。':
+        '已关闭自动处理，语音口型可能被覆盖。');
+      warnings.push(s.repair?'将处理 '+s.conflicting.length+' 段口型冲突':'语音口型可能被覆盖');
+    }
+    el.tracks.textContent=text;el.tracks.className='report '+kind;
+  }
+  function resetReview() {
+    el.review.hidden=true;
+    el.body.hidden=false;
+    el.cancel.textContent='取消';
+    el.generate.textContent='生成数字人';
+    el.generate.classList.remove('danger');
+  }
+  function refresh() {
+    const s=state;
+    if (!s || disposed || busy) return;
+    const c=s.catalog;
+    analyze(s);flowView(s);
+    const art=s.workflow==='art',voice=s.workflow==='voice';
+    const modern=advanced(s),driver=api.driverStatus();
+    const features=facePolicy(s);
+    el.angles.hidden=el.facing.value!=='custom';
+    el.orientation.textContent='子节点旋转 ('+modelRotation(s.params).join(', ')+')°，使模型面向父节点的 −Z。';
+    el.lip.disabled=features.standard&&!features.mouth;
+    el.lip.checked=features.lip;
+    el.blink.disabled=!features.eyes;
+    el.blink.checked=features.blink;
+    el.installBlink.hidden=!features.blink||api.driverStatus('blinkEyes').ready;
+    el.installBlink.title='在 Scripts 目录创建或解析 BlinkEyes.js，保留已有源码';
+    el.soundOption.hidden=!features.standard;
+    el.realtime.disabled=!features.lip;
+    el.realtime.checked=features.realtime;
+    el.keepOption.hidden=!features.standard||!features.lip;
+    el.keepSound.disabled=features.realtime;
+    el.keepSound.checked=features.sound;
+    el.standardPreview.textContent='Model (Legacy) + Anim + Script'+(features.sound?' + Sound（Positional 关闭）':'')+'  ·  '+features.order.join(' → ');
+    el.audioHint.textContent=features.realtime?'SOUND 用于口型分析，关闭空间衰减，音频兜底始终排第一。':
+      features.sound?'关闭实时分析，保留非空间 SOUND，避免运行时补挂空间音频。':
+      features.lip?'模板不预挂 SOUND。Tiny Runtime 0.10.6 会补挂空间 SOUND；建议安卓项目勾选「预挂非空间 SOUND」。':
+      '不预挂分析用 SOUND。表情脚本按已检测到的嘴部和左右眼通道启用。';
+    el.modern.hidden=!modern||!s.evidence;
+    el.legacyLip.hidden=true;
+    el.legacyRepair.hidden=!voice||modern;
+    el.install.hidden=!modern||driver.ready;
+    el.install.title='单独创建并解析 Scripts/ctMouthDriver.js，已存在的源码不会被覆盖';
+    el.driverInfo.hidden=!modern;
+    el.driverInfo.textContent=driver.ready?'✓ ctMouthDriver #'+driver.id:'缺少 ctMouthDriver · 安装会写入 Scripts';
+    el.driverInfo.className='grow '+(driver.ready?'ok':'warn');
+    if (!voice) {
+      el.audioHint.textContent=art?'保留语音播放和助手。不添加实时口型 SOUND 或 blinkEyes。':'识别完成后显示脚本方案。';
+      if(!art) el.standardPreview.textContent='请先选择工作流，生成前不会更改资源。';
+    }
+    el.modeTip.textContent=({standard:'根据模型的嘴部和眼部表情匹配脚本。',hybrid:'复用美术节奏，随语音启停',code:'优先使用单通道口型，缺失时轻量补偿',
+      animation:'使用原始动画，静音时也可表演',legacy:'沿用 v1.2 口型处理，不支持动作覆盖'})[s.mouthDriveMode];
+    const modes=s.rows.map(r=>modeOf(s,r));
+    el.advanced.hidden=modern||!voice;
+    el.motionTable.classList.toggle('ct-strategies',modern&&!art);
+    el.options.hidden=el.fallbacks.hidden=art||modes.every(x=>x==='animation');
+    el.hz.disabled=el.compensate.disabled=!modes.includes('hybrid');
+    for(const field of el.params.querySelectorAll('label'))
+      field.hidden=(modern||!voice) && !['scale','yaw','walkSpeed','runSpeed'].includes(field.title);
+    result=null;el.result.hidden=true;el.cancel.textContent='取消';
+    el.name.setAttribute('aria-invalid',String(!validName(s.name)));
+    const target=api.destination();
+    const dir=c.templateFolder?c.path(c.templateFolder):c.path(c.folder)+'/'+TEMPLATE_DIR;
+    el.output.textContent=el.output.title='Assets / '+dir+'/'+s.name;
+    el.instancePath.textContent=el.instancePath.title=target && target.key===s.context?
+      '场景 '+target.name+' / Root / '+s.role.trim()+' / Model':'当前场景已切换，请重新选择目录';
+    el.graph.textContent=el.graph.title=c.path(c.graphFolder)+'/'+graphName(s);
+    const used=new Set();
+    resolveRows(s.rows).forEach((r,i)=>{
+      const row=el.rows.children[i],info=row.children[3];
+      used.add(r.id);
+      row.children[4].disabled=!modern||art;
+      row.children[5].disabled=!r.id;
+      info.textContent=r.ambiguous?'多个候选':!r.id?'待指定':r.fallback?'跟随 idle':r.fromFile?'FBX 来源':r.alias?'别名匹配':r.manual?'手动指定':'已匹配';
+      info.className=!r.id?'bad':r.fallback||r.alias?'warn':'ok';
+    });
+    const unused=c.clips.filter(a=>!used.has(a.id));
+    el.unused.textContent=el.unused.title='未分配 '+unused.length+' 个  '+unused.map(x=>x.name).join('、');
+    el.shapes.replaceChildren();
+    if (s.shapes) {
+      for (const k of SHAPES) {
+        const tag=document.createElement('span'),found=s.shapes.names.includes(k);
+        tag.className='tag '+(found?'ok':'warn');tag.textContent=(found?'✓ ':'缺少 ')+k;
+        el.shapes.append(tag);
+      }
+      const summary=document.createElement('span');
+      summary.className='muted';
+      summary.textContent=s.shapes.names.length+' 种表情 · '+s.shapes.groups.length+' 个实例';
+      summary.title=s.shapes.groups.map((names,i)=>'#'+(i+1)+' '+names.join(', ')).join('\n');
+      el.shapes.append(summary);
+    } else el.shapes.textContent=loading?'正在加载模型并检测表情…':s.shapeError || '等待模型';
+    if (s.choiceName!==s.name) {s.choices={};s.choiceName=s.name;}
+    const {errors,warnings,conflicts}=check(s);
+    checkTracks(s,errors,warnings);
+    if(art && !canExplain(s))warnings.push('缺少独立讲解动画，语音不会自动切换动作');
+    if (s.evidence||trackCheck)resolveRows(s.rows).forEach((r,i)=>{
+      const reading=document.createElement('small');
+      reading.className='reading';
+      const note=s.analysis?.[r.id];
+      reading.textContent=note?.signals?.length && !note.curve?'面部线索':KIND[note?.kind]||(trackCheck?'分析中':'待检查');
+      el.rows.children[i].children[3].append(reading);
+    });
+    renderConflicts(s,conflicts);
+    el.generate.textContent=conflicts.length?'核对并生成':'生成数字人';
+    errors.unshift(...api.environment(s));
+    if(art && s.sourceId && conflicts.some(a=>a.type==='template'&&a.id!==s.sourceId &&
+      ['overwrite','backup','remove'].includes(s.choices[a.id]?.action)))errors.unshift('使用其他面部表现来源时请填写新的模板名');
+    el.report.hidden=false;
+    el.checkCount.textContent=[errors.length?errors.length+' 项待处理':'',warnings.length?warnings.length+' 条提示':''].filter(Boolean).join('，');
+    el.report.replaceChildren();
+    for(const [items,tone] of [[errors,'bad'],[warnings,'warn']])for(const msg of items){
+      const line=document.createElement('div');
+      line.className='ct-note '+tone;
+      line.textContent=msg;
+      el.report.append(line);
+    }
+    if(!errors.length && !warnings.length)el.report.textContent='检查通过，可以生成。';
+
+    el.report.className='report '+(errors.length||warnings.length?'':'ok');
+    el.generate.disabled=!!errors.length || !!loading || !!trackCheck;
+    const hint=markIssues(s,errors,conflicts);
+    status(loading?'正在检查模型…':trackCheck?'正在检查动画…':errors.length?
+      hint+'  ›':warnings.length?'检查通过，'+warnings.length+' 条提示  ›':'检查通过  ›',loading||trackCheck?'':errors.length?'warn':'ok');
+  }
+  el.generate.onclick=async()=>{
+    if (busy || el.generate.disabled || !state) return;
+    const {plan}=check(state);
+    if (plan.length && el.review.hidden) {
+      const removal=plan.some(p=>p.action==='remove');
+      const t=plan.find(p=>p.asset.type==='template' && p.action!=='rename');
+      const n=t?api.instances(t.asset.id):0;
+      el.reviewText.textContent=[el.scene.textContent,el.output.textContent,el.instancePath.textContent,workflows[state.workflow],summary(plan),
+        n?'更新当前场景的关联实例，Root 下已有 '+n+' 个直属实例，不重复创建。':'在当前场景 Root 下新增一个直属实例，保留已有实例的层级。',
+        removal?'删除不可撤销。将检查其他场景及资源引用，验证新资源后再删除旧 ID。':''
+      ].filter(Boolean).join('\n\n');
+      el.review.hidden=false;el.body.hidden=true;el.review.scrollTop=0;el.cancel.textContent='返回修改';
+      el.generate.textContent=removal?'确认删除并生成':'确认并生成';
+      el.generate.classList.toggle('danger',removal);
+      status('请核对资源 ID 和处理方式',removal?'bad':'warn');
+      el.cancel.focus();
+      return;
+    }
+    const reviewed=!el.review.hidden;
+    resetReview();
+    busy=true; el.body.inert=true;el.status.disabled=true;
+    showPage('output',true);
+    el.generate.disabled=el.cancel.disabled=el.close.disabled=true;
+    el.result.hidden=true;
+    try {
+      const request=state;
+      result=await api.generate({...state,reviewed},status,()=>!disposed && state===request && !!request.context);
+      if (disposed) return;
+      status('生成成功 · '+result.name+'  #'+result.id,'ok');
+      el.checkCount.textContent='';
+      el.report.textContent='模板 #'+result.id+' · 状态机 #'+result.stateId+' · '+result.count+' 个动作 · '+result.scripts+' 个脚本\n'+
+        (state.workflow==='art'?'美术动画，原始资源已保留':advanced(state)?MODES[state.mouthDriveMode]+'，原动画已保留':'已处理 '+result.repaired+' 段口型冲突')+'。请在 TinyApp 验证运行效果。';
+      el.report.className='report ok';el.result.hidden=false;el.cancel.textContent='完成';
+      if (result.backups?.length) el.report.textContent+=' 已保留 '+result.backups.map(x=>x.name+' #'+x.id).join('、');
+      state.catalog=api.scan(state.catalog.folder.id);
+      state.choices={};el.conflicts.hidden=true;
+    } catch(e) {
+      const failure=e.message;
+      if (state && api.same(state)) {
+        try { state.catalog=api.scan(state.catalog.folder.id); } catch { /* Folder removed. */ }
+        state.choices={};
+        renderConflicts(state,check(state).conflicts);
+      }
+      el.checkCount.textContent='';status(failure,'bad'); issueTarget=el.report;el.report.textContent=failure;el.report.className='report bad';
+    } finally {
+      busy=false;
+      el.body.inert=false;
+      el.cancel.disabled=el.close.disabled=false;
+      if (!disposed) {
+        el.status.disabled=false;el.form.scrollTop=el.form.scrollHeight;
+        if(result)for(const badge of el.nav.querySelectorAll('.ct-count')) badge.hidden=true;
+      }
+    }
+  };
+}
+mount();

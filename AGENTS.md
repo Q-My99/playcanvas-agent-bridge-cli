@@ -52,7 +52,8 @@ bun test test/<name>.test.mjs
 - `src/workspace/`: event-driven bidirectional asset/scene sync (`manager.ts`) and canonical 3-way JSON merge (`json-sync.ts`).
 - `src/processing/`: bounded local asset conversion executor for self-hosted deployments.
 - `src/plugins/`: plugin store (`store.ts`: manifest validation, install/update/remove under `~/.pcbridge/plugins/`) and daemon plugin host (`host.ts`: node activation, action routing, page-script sync).
-- `plugins/`: official plugins shipped with the package (`plugins/tinyapp-builder/` for the Tiny Builder S3 pipeline and `plugins/local-frontend/` for serving local PlayCanvas Editor builds on `playcanvas.com`).
+- `plugins/`: official plugins shipped with the package. `custom-tools/` configures digital humans, `tinyapp-builder/` builds TinyApps and TinyScenes, and `local-frontend/` serves local Editor builds.
+- `plugins/custom-tools/page/editor.js` is a checked-in browser bundle for direct installation from the repository. Edit the plugin's `src/` or `runtime/` sources and regenerate it with `bun run build:custom-tools`.
 - `extension/main.js`: MAIN-world access to PlayCanvas page APIs.
 - `extension/isolated.js`: WebSocket and `postMessage` bridge.
 - `extension/service-worker.js`: tab metadata and generated extension configuration.

@@ -245,6 +245,16 @@ Editor / Launch 页面，无需刷新页面。`plugin update` 会从添加时记
 
 开发插件时，使用[已安装的 `pcbridge-plugin-authoring` 技能](#agent-技能)，其中包含插件清单和两端运行时 API。
 
+### Custom Tools 标品数字人自动化配置
+
+拉取包含插件的代码后，在仓库根目录执行 `pcbridge plugin add ./plugins/custom-tools --link`。
+仓库已包含可直接加载的编辑器脚本。后续拉取新代码后，执行 `pcbridge plugin reload custom-tools`。
+当已安装的 CLI 包或官方目录包含此插件时，也可通过 `pcbridge plugin add custom-tools` 按名称安装。
+
+在场景视口点击 **Custom → 标品数字人自动化配置**，从 Assets 拖入角色目录，预检主模型、动画及面部表现。
+生成目标取自当前页面的工程、分支和场景，项目需提供所选流程对应的 Tiny Runtime 脚本。
+安装、项目依赖和开发步骤见 [插件说明](plugins/custom-tools/README.md)。
+
 ### 本地 Editor 前端
 
 需要在 `playcanvas.com` 项目中切换本地前端时，执行 `pcbridge plugin add local-frontend` 添加官方插件。
