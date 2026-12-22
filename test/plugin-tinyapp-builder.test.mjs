@@ -3,7 +3,7 @@ import http from "node:http";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { BuilderManager, normalizeS3Endpoint } from "../plugins/tinyapp-builder/node/builder.js";
+import { BuilderManager, compileGameScript, normalizeS3Endpoint } from "../plugins/tinyapp-builder/node/builder.js";
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
@@ -1266,5 +1266,423 @@ test("tinyapp-builder scene asset filtering preserves script asset attributes an
     Object.keys(manifest.assets).sort(),
     ["101", "201", "301", "302", "303", "304", "305"],
     "必须保留脚本 asset 属性(201)与 model.materialAsset(301->302)等组件资产，同时排除数字撞车的 EditorOnly 资产(103)",
+  );
+});
+
+test("pcbridge TinyScene collects and compiles camera/scene/shared/disabled scripts in scriptOrder while excluding R4 child-only, EditorOnly, and sds* scripts", async (t) => {
+  // 1. 验证页面侧 collectSceneDependencies 准确收集场景脚本与排序，并排除 R4 单子节点/EditorOnly/sds*
+  const editorCode = await readFile(
+    join(process.cwd(), "plugins/tinyapp-builder/page/editor.js"),
+    "utf8",
+  );
+  const handlers = new Map();
+  const disposers = [];
+
+  const assetMap = new Map([
+    [501, { id: 501, name: "posteffect-bloom.js", type: "script", data: { scripts: { bloom: { attributes: {} } } }, file: { filename: "posteffect-bloom.js", url: "/bloom.js" } }],
+    [502, { id: 502, name: "shared-fx.js", type: "script", data: { scripts: { sharedFx: { attributes: {} } } }, file: { filename: "shared-fx.js", url: "/shared-fx.js" } }],
+    [503, { id: 503, name: "r4-only.js", type: "script", data: { scripts: { r4Only: { attributes: {} } } }, file: { filename: "r4-only.js", url: "/r4-only.js" } }],
+    [504, { id: 504, name: "sdsEditorHelper.js", type: "script", data: { scripts: { gizmo: { attributes: {} } } }, file: { filename: "sdsEditorHelper.js", url: "/sdsEditorHelper.js" } }],
+    [505, { id: 505, name: "ed-only.js", type: "script", data: { scripts: { edOnly: { attributes: {} } } }, file: { filename: "ed-only.js", url: "/ed-only.js" } }],
+    [
+      200,
+      {
+        id: 200,
+        name: "BoothTemplate",
+        type: "template",
+        data: {
+          entities: {
+            "tpl-root": {
+              resource_id: "tpl-root",
+              name: "Booth",
+              parent: null,
+              children: [],
+              tags: [],
+              components: {
+                script: {
+                  order: ["sharedFx", "r4Only"],
+                  scripts: {
+                    sharedFx: { enabled: true, attributes: {} },
+                    r4Only: { enabled: true, attributes: {} },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    ],
+  ]);
+
+  const makeObs = (raw) => ({ get: (k) => raw[k], json: () => raw });
+  const sceneEntities = [
+    { resource_id: "root", name: "Root", parent: null, children: ["cam", "handler", "ed-only"], tags: [], components: {} },
+    {
+      resource_id: "cam",
+      name: "MainCamera",
+      parent: "root",
+      children: [],
+      tags: ["MainCamera"],
+      components: {
+        camera: { fov: 45 },
+        script: {
+          order: ["sdsFlyCamera", "bloom", "sharedFx", "gizmo"],
+          scripts: {
+            sdsFlyCamera: { enabled: true, attributes: {} },
+            bloom: { enabled: false, attributes: {} },
+            sharedFx: { enabled: true, attributes: {} },
+            gizmo: { enabled: true, attributes: {} },
+          },
+        },
+      },
+    },
+    {
+      resource_id: "handler",
+      name: "BoothSlot",
+      parent: "root",
+      children: ["inst-1"],
+      tags: [],
+      components: {
+        script: {
+          scripts: {
+            sdsTinyRootHandler: { enabled: true, attributes: { type: "testTemplate", testTemplate: null } },
+          },
+        },
+      },
+    },
+    {
+      resource_id: "inst-1",
+      name: "BoothInstance",
+      parent: "handler",
+      children: [],
+      tags: [],
+      template_id: 200,
+      template_ent_ids: { "inst-1": "tpl-root" },
+      components: {
+        script: {
+          order: ["sharedFx", "r4Only"],
+          scripts: {
+            sharedFx: { enabled: true, attributes: {} },
+            r4Only: { enabled: true, attributes: {} },
+          },
+        },
+      },
+    },
+    {
+      resource_id: "ed-only",
+      name: "EditorOnly",
+      parent: "root",
+      children: [],
+      tags: ["EditorOnly"],
+      components: {
+        script: { order: ["edOnly"], scripts: { edOnly: { enabled: true, attributes: {} } } },
+      },
+    },
+  ];
+
+  const editorMock = {
+    call(name) {
+      if (name === "settings:project") {
+        return { json: () => ({ layers: { "0": { name: "World" } }, layerOrder: [], batchGroups: {}, scripts: [502, 501, 503] }) };
+      }
+      return null;
+    },
+    api: {
+      globals: {
+        assets: { get: (id) => (assetMap.has(id) ? makeObs(assetMap.get(id)) : null), list: () => [...assetMap.values()].map(makeObs) },
+        entities: { list: () => sceneEntities.map((e) => ({ json: () => e })) },
+        settings: { scene: { json: () => ({ render: {} }) } },
+        selection: { items: [] },
+      },
+    },
+  };
+  await new AsyncFunction("plugin", "editor", "pc", "pcui", "runtimeApp", "window", "location", editorCode)(
+    { id: "tinyapp-builder", version: "1.0.1", kind: "editor", handle: (n, h) => handlers.set(n, h), call: async () => ({}), onDispose: (d) => disposers.push(d) },
+    editorMock,
+    {},
+    null,
+    null,
+    { config: { project: { id: 99 }, scene: { id: 600, name: "ScriptScene" } } },
+    { href: "https://pc-editor.sightp.com/editor/scene/600" },
+  );
+  let pageSceneDesc;
+  try {
+    pageSceneDesc = handlers.get("collectSceneDependencies")({});
+  } finally {
+    for (const d of disposers) d();
+  }
+  assert.deepEqual(
+    pageSceneDesc.scripts.map((s) => `${s.assetId}:${s.name}`),
+    ["502:sharedFx", "501:bloom"],
+    "页面侧必须按 settings.scripts 排序收集保留实体脚本（含 enabled=false 与共享脚本），并排除 r4Only / edOnly / sds*",
+  );
+  assert.ok(pageSceneDesc.skippedBuiltinScripts.includes("gizmo"));
+
+  // 2. 验证 Node 端 #runScene 编译场景脚本、上传 ../blobs/{hash}.js 并跨版本 HeadObject 复用
+  const tmpBase = join(process.cwd(), "tmp");
+  await mkdir(tmpBase, { recursive: true });
+  const root = await mkdtemp(join(tmpBase, "scene-script-builder-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const objects = new Map();
+  let scriptPutCount = 0;
+  const server = http.createServer(async (req, res) => {
+    const parsed = new URL(req.url || "/", "http://127.0.0.1");
+    const rawPath = decodeURIComponent(parsed.pathname).replace(/^\/+/, "");
+    const key = rawPath.replace(/^bucket\//, "");
+    if (req.method === "HEAD") {
+      if (objects.has(key)) {
+        res.statusCode = 200;
+        res.setHeader("Content-Length", String(objects.get(key).length));
+        res.end();
+      } else {
+        res.statusCode = 404;
+        res.end();
+      }
+      return;
+    }
+    if (req.method === "GET") {
+      if (parsed.searchParams.get("list-type") === "2") {
+        const prefix = parsed.searchParams.get("prefix") || "";
+        const keys = [...objects.keys()].filter((k) => k.startsWith(prefix));
+        const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>false</IsTruncated>${keys.map((k) => `<Contents><Key>${k}</Key></Contents>`).join("")}</ListBucketResult>`;
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/xml");
+        res.end(xml);
+        return;
+      }
+      if (!objects.has(key)) {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      res.statusCode = 200;
+      res.end(objects.get(key));
+      return;
+    }
+    if (req.method === "PUT") {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const buf = Buffer.concat(chunks);
+      if (key.includes("/scenes/blobs/") && key.endsWith(".js")) scriptPutCount += 1;
+      objects.set(key, buf);
+      res.statusCode = 200;
+      res.setHeader("ETag", `"${key.length}"`);
+      res.end();
+      return;
+    }
+    res.statusCode = 405;
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+
+  const projectDirectory = join(root, "project");
+  const tmpDirectory = join(projectDirectory, "tmp");
+  const scriptsDir = join(projectDirectory, "scripts");
+  await mkdir(scriptsDir, { recursive: true });
+  await mkdir(tmpDirectory, { recursive: true });
+  await writeFile(
+    join(projectDirectory, ".env"),
+    `PCBRIDGE_S3_ENDPOINT=http://127.0.0.1:${port}\nPCBRIDGE_S3_BUCKET=bucket\nPCBRIDGE_S3_ACCESS_KEY_ID=a\nPCBRIDGE_S3_SECRET_ACCESS_KEY=b\nPCBRIDGE_S3_PUBLIC_BASE_URL=https://cdn.example.com/bucket\nPCBRIDGE_S3_PREFIX=99\nPCBRIDGE_S3_FORCE_PATH_STYLE=true\n`,
+  );
+
+  const bloomPath = join(scriptsDir, "bloom.js");
+  const sharedPath = join(scriptsDir, "shared-fx.js");
+  const r4OnlyPath = join(scriptsDir, "r4-only.js");
+  await writeFile(bloomPath, "const Bloom = pc.createScript('bloom'); Bloom.prototype.initialize = () => {};");
+  await writeFile(sharedPath, "const Shared = pc.createScript('sharedFx'); Shared.prototype.initialize = () => {};");
+  await writeFile(r4OnlyPath, "const R4 = pc.createScript('r4Only'); R4.prototype.initialize = () => {};");
+
+  const fileMap = new Map([
+    ["501", { id: "501", path: bloomPath, filename: "bloom.js" }],
+    ["502", { id: "502", path: sharedPath, filename: "shared-fx.js" }],
+    ["503", { id: "503", path: r4OnlyPath, filename: "r4-only.js" }],
+  ]);
+
+  const builder = new BuilderManager({
+    rootDir: root,
+    workspace: {
+      prepareAssetFiles: async (_info, ids) => ({
+        projectDirectory,
+        tmpDirectory,
+        assets: ids.map((id) => fileMap.get(String(id))).filter(Boolean),
+      }),
+      prepareAssetResources: async () => [],
+    },
+    collectDependencies: async (_info, assetId) => {
+      assert.equal(assetId, "200");
+      return {
+        template: assetMap.get(200),
+        assets: [assetMap.get(502), assetMap.get(503)],
+        scripts: [
+          { name: "sharedFx", assetId: "502" },
+          { name: "r4Only", assetId: "503" },
+        ],
+        childTemplateIds: [],
+        referencedTemplates: {},
+        projectUrl: "https://pc-editor.sightp.com/project/99/overview",
+        sceneUrl: "https://pc-editor.sightp.com/editor/scene/600",
+      };
+    },
+    collectSceneDependencies: async () => pageSceneDesc,
+  });
+
+  const targetInfo = {
+    id: "tab:scene",
+    clientId: "client-1",
+    kind: "editor",
+    url: "https://pc-editor.sightp.com/editor/scene/600",
+    projectId: "99",
+    ready: true,
+    connected: true,
+    lastSeen: new Date().toISOString(),
+  };
+
+  const v1 = await waitForJob(builder, builder.startScene(targetInfo, { updatePointer: true }).id);
+  assert.equal(v1.state, "completed", v1.error);
+  const manifestV1 = JSON.parse(await readFile(v1.outputPath, "utf8"));
+  assert.match(manifestV1.scriptUrl, /^\.\.\/blobs\/[a-f0-9]{32}\.js$/);
+  const scriptKey = `99/scenes/${manifestV1.scriptUrl.replace(/^\.\.\//, "")}`;
+  const compiledJs = objects.get(scriptKey).toString("utf8");
+  assert.doesNotMatch(compiledJs, /\b(?:const|let)\b|=>/);
+  assert.ok(compiledJs.includes("sharedFx") && compiledJs.includes("bloom"));
+  assert.ok(compiledJs.indexOf("sharedFx") < compiledJs.indexOf("bloom"));
+  assert.equal(compiledJs.includes("r4Only"), false, "pcbridge 场景脚本不得包含 R4 子节点独占脚本");
+  assert.equal(scriptPutCount, 1);
+
+  // 再次发布 v2：场景脚本未变，应通过 HeadObject 复用，不再重复上传
+  const v2 = await waitForJob(builder, builder.startScene(targetInfo, { updatePointer: true }).id);
+  assert.equal(v2.state, "completed", v2.error);
+  assert.equal(scriptPutCount, 1, "未变更的场景脚本 blob 应通过 HeadObject 复用");
+});
+
+test("pcbridge regressions: per-file ASI-safe compilation, filename fallback lookup, orphan entity exclusion, and mixed-script non-blocking warning", async () => {
+  // P2-04: 前文件末行无分号 + 后文件以 IIFE 开头时，逐文件转译并用分号边界拼接，不得触发 ASI 报错
+  const compiled = await compileGameScript([
+    { name: "alpha", filename: "alpha.js", code: "var A = pc.createScript('alpha')" },
+    { name: "beta", filename: "beta.js", code: "(function () { var B = pc.createScript('beta'); })()" },
+  ]);
+  const created = [];
+  new Function("pc", compiled)({
+    createScript(name) {
+      created.push(name);
+      return function () {};
+    },
+  });
+  assert.deepEqual(created, ["alpha", "beta"]);
+
+  // P2-08 & P1-05: 校验页面侧文件兜底匹配、过滤孤立实体，以及多脚本单文件传递 declaredNames
+  const editorCode = await readFile(
+    join(process.cwd(), "plugins", "tinyapp-builder", "page", "editor.js"),
+    "utf8",
+  );
+  const assetList = [
+    // 无 data.scripts 元数据，仅通过 fallbackFx.js 文件名匹配
+    { id: 701, type: "script", name: "MyFallback", file: { filename: "fallbackFx.js" }, data: {} },
+    // 混合多脚本文件
+    {
+      id: 702,
+      type: "script",
+      name: "mixed.js",
+      file: { filename: "mixed.js" },
+      data: { scripts: { bloom: {}, childOnly: {}, sdsHelper: {} } },
+    },
+    // 仅挂在孤立实体上
+    { id: 703, type: "script", name: "orphan.js", file: { filename: "orphan.js" }, data: { scripts: { orphanFx: {} } } },
+  ];
+  const makeAssetObs = (raw) => ({
+    get(path) {
+      return path.split(".").reduce((acc, k) => (acc ? acc[k] : undefined), raw);
+    },
+    json: () => structuredClone(raw),
+  });
+  const assetObsList = assetList.map(makeAssetObs);
+  const assetObsMap = new Map(assetList.map((a, idx) => [a.id, assetObsList[idx]]));
+  const sceneEntities = [
+    { resource_id: "root", name: "Root", parent: null, children: ["cam"], tags: [], components: {} },
+    {
+      resource_id: "cam",
+      name: "MainCamera",
+      parent: "root",
+      children: [],
+      tags: ["MainCamera"],
+      components: {
+        camera: {},
+        script: {
+          enabled: true,
+          order: ["fallbackFx", "bloom"],
+          scripts: { fallbackFx: { enabled: true }, bloom: { enabled: true } },
+        },
+      },
+    },
+    // 孤立实体（不在 root.children 中且 parent 指向不存在节点）
+    {
+      resource_id: "ghost",
+      name: "Ghost",
+      parent: "deleted-node",
+      children: [],
+      tags: [],
+      components: {
+        script: { enabled: true, order: ["orphanFx"], scripts: { orphanFx: { enabled: true } } },
+      },
+    },
+  ];
+
+  const handlers = new Map();
+  const prevWindow = globalThis.window;
+  const prevLocation = globalThis.location;
+  globalThis.window = {
+    config: {
+      project: { id: 99, settings: { scripts: [701, 702, 703], layers: {}, layerOrder: [], batchGroups: {} } },
+      scene: { id: 601, uniqueId: "s-601", name: "RegressionScene" },
+    },
+  };
+  globalThis.location = new URL("https://pc-editor.sightp.com/editor/scene/601");
+  let desc;
+  const disposers = [];
+  try {
+    const plugin = {
+      handle: (name, fn) => handlers.set(name, fn),
+      on: () => {},
+      onDispose: (fn) => disposers.push(fn),
+      call: async () => ({}),
+    };
+    const editor = {
+      api: {
+        globals: {
+          assets: { get: (id) => assetObsMap.get(Number(id)) || null, list: () => assetObsList },
+          entities: { list: () => sceneEntities.map((e) => ({ json: () => structuredClone(e) })) },
+          settings: { scene: { json: () => ({ render: {} }) } },
+        },
+      },
+      call: (name) => {
+        if (name === "settings:project") {
+          return { json: () => globalThis.window.config.project.settings };
+        }
+        return null;
+      },
+      on: () => {},
+    };
+    const fn = new Function("plugin", "editor", "pc", "pcui", "runtimeApp", editorCode);
+    fn(plugin, editor, {}, {}, null);
+    desc = handlers.get("collectSceneDependencies")({});
+  } finally {
+    for (const d of disposers) d();
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevLocation === undefined) delete globalThis.location;
+    else globalThis.location = prevLocation;
+  }
+
+  assert.deepEqual(
+    desc.scripts.map((s) => s.name),
+    ["fallbackFx", "bloom"],
+    "pcbridge 应支持 filename 回退匹配并排除孤立实体脚本 orphanFx",
+  );
+  assert.deepEqual(
+    desc.scripts.find((s) => s.name === "bloom").declaredNames,
+    ["bloom", "childOnly", "sdsHelper"],
   );
 });

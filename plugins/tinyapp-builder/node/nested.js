@@ -164,6 +164,36 @@ export function detectTemplateInstanceOverrides(entities, rootEntityId, template
   };
 }
 
+export function collectReachableEntities(entities, skippedIds = null) {
+  if (!entities || typeof entities !== "object") return {};
+  let primaryRootId = null;
+  const undefinedParentIds = [];
+  for (const [id, ent] of Object.entries(entities)) {
+    if (!ent || (skippedIds && skippedIds.has(id))) continue;
+    if (ent.parent === null) primaryRootId = id;
+    else if (ent.parent === undefined) undefinedParentIds.push(id);
+  }
+  const roots = primaryRootId !== null ? [primaryRootId] : undefinedParentIds;
+  if (roots.length === 0) return {};
+  const reachable = {};
+  const stack = [...roots];
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (!id || reachable[id] || (skippedIds && skippedIds.has(id))) continue;
+    const ent = entities[id];
+    if (!ent) continue;
+    reachable[id] = ent;
+    if (Array.isArray(ent.children)) {
+      for (const cid of ent.children) {
+        if (typeof cid === "string" && !reachable[cid] && !(skippedIds && skippedIds.has(cid))) {
+          stack.push(cid);
+        }
+      }
+    }
+  }
+  return reachable;
+}
+
 /**
  * 解析实体集合中的所有 sdsTinyRootHandler（规则 R1-R4 与 B1）。
  */
@@ -173,8 +203,30 @@ export function processTinyRootHandlers(entities, templateAssetsById, skippedIds
   const unappliedOverrides = [];
   const errors = [];
 
-  for (const [entityId, entity] of Object.entries(entities || {})) {
-    if (skippedIds.has(entityId)) continue;
+  // 仅在根节点可达实体中查找启用中的顶层 handler（避免孤立实体或嵌套子模板内的 handler 误触发 R1-R4）
+  const reachableEntities = collectReachableEntities(entities, skippedIds);
+  const allHandlerIds = new Set();
+  for (const [entityId, entity] of Object.entries(reachableEntities)) {
+    const scriptComp = entity?.components?.script;
+    const handler = scriptComp?.scripts?.sdsTinyRootHandler;
+    if (scriptComp?.enabled !== false && handler && handler.enabled !== false) {
+      allHandlerIds.add(entityId);
+    }
+  }
+  const isDescendantOfHandler = (entityId) => {
+    let cur = entities?.[entityId]?.parent;
+    const guard = new Set();
+    while (typeof cur === "string" && entities[cur] && !guard.has(cur)) {
+      guard.add(cur);
+      if (allHandlerIds.has(cur)) return true;
+      cur = entities[cur].parent;
+    }
+    return false;
+  };
+  const topHandlerIds = [...allHandlerIds].filter((id) => !isDescendantOfHandler(id));
+
+  for (const entityId of topHandlerIds) {
+    const entity = entities[entityId];
     const handler = entity?.components?.script?.scripts?.sdsTinyRootHandler;
     if (!handler) continue;
 

@@ -8,6 +8,36 @@ function plainAssetJson(asset) {
   return null;
 }
 
+function collectReachableEntities(entities, skippedIds) {
+  if (!entities || typeof entities !== "object") return {};
+  let primaryRootId = null;
+  const undefinedParentIds = [];
+  for (const [id, ent] of Object.entries(entities)) {
+    if (!ent || (skippedIds && skippedIds.has(id))) continue;
+    if (ent.parent === null) primaryRootId = id;
+    else if (ent.parent === undefined) undefinedParentIds.push(id);
+  }
+  const roots = primaryRootId !== null ? [primaryRootId] : undefinedParentIds;
+  if (roots.length === 0) return {};
+  const reachable = {};
+  const stack = [...roots];
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (!id || reachable[id] || (skippedIds && skippedIds.has(id))) continue;
+    const ent = entities[id];
+    if (!ent) continue;
+    reachable[id] = ent;
+    if (Array.isArray(ent.children)) {
+      for (const cid of ent.children) {
+        if (typeof cid === "string" && !reachable[cid] && !(skippedIds && skippedIds.has(cid))) {
+          stack.push(cid);
+        }
+      }
+    }
+  }
+  return reachable;
+}
+
 function collectSubtreeIds(entities, rootId, includeRoot) {
   const result = new Set();
   const stack = includeRoot
@@ -35,8 +65,30 @@ function inspectNestedHandlers(entities, assets, skippedIds) {
   const childTemplateIds = new Set();
   const referencedTemplates = {};
 
-  for (const [entityId, entity] of Object.entries(entities || {})) {
-    if (skippedIds && skippedIds.has(entityId)) continue;
+  // 仅在根节点可达实体中找出启用中的顶层 sdsTinyRootHandler，忽略孤立实体上的 handler
+  const reachable = collectReachableEntities(entities, skippedIds);
+  const allHandlerIds = new Set();
+  for (const [entityId, entity] of Object.entries(reachable)) {
+    const scriptComp = entity && entity.components && entity.components.script;
+    const handler = scriptComp && scriptComp.scripts && scriptComp.scripts.sdsTinyRootHandler;
+    if (scriptComp && scriptComp.enabled !== false && handler && handler.enabled !== false) {
+      allHandlerIds.add(entityId);
+    }
+  }
+  const isDescendantOfHandler = (entityId) => {
+    let cur = entities && entities[entityId] && entities[entityId].parent;
+    const guard = new Set();
+    while (typeof cur === "string" && entities[cur] && !guard.has(cur)) {
+      guard.add(cur);
+      if (allHandlerIds.has(cur)) return true;
+      cur = entities[cur].parent;
+    }
+    return false;
+  };
+  const topHandlerIds = [...allHandlerIds].filter((id) => !isDescendantOfHandler(id));
+
+  for (const entityId of topHandlerIds) {
+    const entity = entities[entityId];
     const handler =
       entity &&
       entity.components &&
@@ -292,6 +344,105 @@ function templateScriptNames(entities, skippedIds) {
   return [...names];
 }
 
+function readProjectSettings() {
+  let rawProjectSettings = {};
+  if (typeof editor.call === "function") {
+    const ps = editor.call("settings:project");
+    if (ps && typeof ps.json === "function") rawProjectSettings = ps.json();
+  }
+  if (!rawProjectSettings || Object.keys(rawProjectSettings).length === 0) {
+    rawProjectSettings = (window.config && window.config.project && window.config.project.settings) || {};
+  }
+  return rawProjectSettings || {};
+}
+
+function findScriptAssetForName(assets, name) {
+  const direct =
+    (typeof assets.getAssetForScript === "function" && assets.getAssetForScript(name)) ||
+    (editor.assets &&
+      typeof editor.assets.getAssetForScript === "function" &&
+      editor.assets.getAssetForScript(name));
+  if (direct && direct.get("type") === "script" && direct.get("source") !== true) {
+    return direct;
+  }
+  const list = typeof assets.list === "function" ? assets.list() : [];
+  for (const asset of list) {
+    if (!asset || asset.get("type") !== "script" || asset.get("source") === true) continue;
+    if (asset.get("data.scripts." + name) !== undefined) return asset;
+    const json = plainAssetJson(asset);
+    if (
+      json &&
+      json.data &&
+      json.data.scripts &&
+      Object.prototype.hasOwnProperty.call(json.data.scripts, name)
+    ) {
+      return asset;
+    }
+  }
+  const expectedFile = name + ".js";
+  return list.find((asset) => {
+    if (!asset || asset.get("type") !== "script" || asset.get("source") === true) return false;
+    if (asset.get("name") === name) return true;
+    const json = plainAssetJson(asset);
+    return Boolean(json && json.file && json.file.filename === expectedFile);
+  });
+}
+
+function collectOrderedScripts(assets, keptEntities, scriptOrder, skipNames) {
+  const rank = new Map();
+  if (Array.isArray(scriptOrder)) {
+    scriptOrder.forEach((rawId, idx) => {
+      const id = Number(rawId);
+      if (Number.isFinite(id) && !rank.has(id)) rank.set(id, idx);
+    });
+  }
+  const byAssetId = new Map();
+  const skippedBuiltinScripts = new Set();
+
+  for (const name of templateScriptNames(keptEntities, null)) {
+    if (skipNames && skipNames.has(name)) continue;
+    if (name.startsWith("sds")) {
+      skippedBuiltinScripts.add(name);
+      continue;
+    }
+    const scriptAsset = findScriptAssetForName(assets, name);
+    if (!scriptAsset) {
+      if (name === "tween") skippedBuiltinScripts.add(name);
+      continue;
+    }
+    const scriptJson = plainAssetJson(scriptAsset);
+    const filename = scriptJson && scriptJson.file && scriptJson.file.filename;
+    if (String(filename || (scriptJson && scriptJson.name) || "").startsWith("sds")) {
+      skippedBuiltinScripts.add(name);
+      continue;
+    }
+    const assetId = String(scriptAsset.get("id"));
+    const declaredScripts = scriptJson && scriptJson.data && scriptJson.data.scripts;
+    const declaredNames =
+      declaredScripts && typeof declaredScripts === "object" ? Object.keys(declaredScripts) : [];
+    const bucket = byAssetId.get(assetId) || {
+      name,
+      names: [],
+      assetId,
+      filename: String(filename || (scriptJson && scriptJson.name) || `${name}.js`),
+      declaredNames,
+    };
+    if (!bucket.names.includes(name)) bucket.names.push(name);
+    byAssetId.set(assetId, bucket);
+  }
+
+  const ordered = [...byAssetId.values()].sort((a, b) => {
+    const ra = rank.has(Number(a.assetId)) ? rank.get(Number(a.assetId)) : Number.MAX_SAFE_INTEGER;
+    const rb = rank.has(Number(b.assetId)) ? rank.get(Number(b.assetId)) : Number.MAX_SAFE_INTEGER;
+    return ra !== rb ? ra - rb : Number(a.assetId) - Number(b.assetId);
+  });
+
+  return {
+    scripts: ordered,
+    skippedBuiltinScripts: [...skippedBuiltinScripts].sort(),
+  };
+}
+
 function activeProjectUrl() {
   return window.config && window.config.project && window.config.project.id
     ? new URL("/project/" + window.config.project.id + "/overview", location.href).href
@@ -312,38 +463,17 @@ plugin.handle("collectTemplateDependencies", (params) => {
   const rawEntities = (templateJson.data && templateJson.data.entities) || {};
   const nested = inspectNestedHandlers(rawEntities, assets, null);
 
-  // 仅从裁剪后保留的实体中收集资产与脚本，避免把 handler 子树独占资源打进父包
-  const keptEntities = {};
-  for (const [id, ent] of Object.entries(rawEntities)) {
-    if (!nested.prunedIds.has(id)) keptEntities[id] = ent;
-  }
+  // 仅从裁剪后且根节点可达的实体中收集资产与脚本，避免把 handler 子树或孤立实体资源打进父包
+  const keptEntities = collectReachableEntities(rawEntities, nested.prunedIds);
 
+  const rawProjectSettings = readProjectSettings();
+  const scriptOrder = Array.isArray(rawProjectSettings.scripts) ? rawProjectSettings.scripts : [];
   const scriptSchemas = collectScriptSchemas(assets);
   const ids = new Set();
   collectEntityAssetDependencies(assets, keptEntities, ids, scriptSchemas, 0, null);
-  const scripts = [];
-  for (const name of templateScriptNames(rawEntities, nested.prunedIds)) {
-    const scriptAsset =
-      (typeof assets.getAssetForScript === "function" && assets.getAssetForScript(name)) ||
-      (editor.assets &&
-        typeof editor.assets.getAssetForScript === "function" &&
-        editor.assets.getAssetForScript(name)) ||
-      assets.list().find(
-        (asset) =>
-          asset.get("type") === "script" &&
-          (asset.get("name") === name || asset.get("data.scripts." + name) !== undefined)
-      );
-    if (!scriptAsset) continue;
-    const scriptJson = plainAssetJson(scriptAsset);
-    const filename = scriptJson && scriptJson.file && scriptJson.file.filename;
-    if (
-      name.startsWith("sds") ||
-      String(filename || (scriptJson && scriptJson.name) || "").startsWith("sds")
-    ) {
-      continue;
-    }
-    ids.add(String(scriptAsset.get("id")));
-    scripts.push({ name, assetId: String(scriptAsset.get("id")) });
+  const { scripts } = collectOrderedScripts(assets, keptEntities, scriptOrder, null);
+  for (const script of scripts) {
+    ids.add(script.assetId);
   }
 
   return {
@@ -401,15 +531,8 @@ plugin.handle("collectSceneDependencies", () => {
     if (legacy && typeof legacy.json === "function") settings = legacy.json();
   }
 
-  // 读取项目级 layers / layerOrder / batchGroups
-  let rawProjectSettings = {};
-  if (typeof editor.call === "function") {
-    const ps = editor.call("settings:project");
-    if (ps && typeof ps.json === "function") rawProjectSettings = ps.json();
-  }
-  if (!rawProjectSettings || Object.keys(rawProjectSettings).length === 0) {
-    rawProjectSettings = (window.config && window.config.project && window.config.project.settings) || {};
-  }
+  // 读取项目级 layers / layerOrder / batchGroups / scripts 加载顺序
+  const rawProjectSettings = readProjectSettings();
 
   // 收集当前场景实体树
   const entities = {};
@@ -432,10 +555,8 @@ plugin.handle("collectSceneDependencies", () => {
     }
   }
   const nested = inspectNestedHandlers(entities, assets, editorOnlyIds);
-  const keptEntities = {};
-  for (const [id, ent] of Object.entries(entities)) {
-    if (!editorOnlyIds.has(id) && !nested.prunedIds.has(id)) keptEntities[id] = ent;
-  }
+  const excludedIds = new Set([...editorOnlyIds, ...nested.prunedIds]);
+  const keptEntities = collectReachableEntities(entities, excludedIds);
 
   const excludeTypes = new Set(["script", "folder"]);
   const scriptSchemas = collectScriptSchemas(assets);
@@ -452,6 +573,15 @@ plugin.handle("collectSceneDependencies", () => {
     if (schema) usedScriptSchemas[scriptName] = schema;
   }
 
+  // 收集场景保留实体挂载的非内置脚本（已排除 EditorOnly、R1-R4 子 TinyApp 子树、initTinyAppRoot 及 sds*）
+  const scriptOrder = Array.isArray(rawProjectSettings.scripts) ? rawProjectSettings.scripts : [];
+  const collectedScripts = collectOrderedScripts(
+    assets,
+    keptEntities,
+    scriptOrder,
+    new Set(["initTinyAppRoot"])
+  );
+
   return {
     sceneId,
     sceneUniqueId,
@@ -464,6 +594,9 @@ plugin.handle("collectSceneDependencies", () => {
       batchGroups: rawProjectSettings.batchGroups || {},
     },
     assets: [...assetIds].map((id) => plainAssetJson(assets.get(Number(id)))).filter(Boolean),
+    scripts: collectedScripts.scripts,
+    skippedBuiltinScripts: collectedScripts.skippedBuiltinScripts,
+    scriptOrder,
     scriptSchemas: usedScriptSchemas,
     referencedTemplates: nested.referencedTemplates,
     childTemplateIds: nested.childTemplateIds,

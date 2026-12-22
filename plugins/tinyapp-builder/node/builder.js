@@ -57,8 +57,21 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-export async function compileGameScript(code) {
+function stripCommentsForLint(code) {
+  return String(code || "")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:\\])\/\/.*$/gm, "$1 ");
+}
+
+async function transpileSingleScript(code, label) {
+  const stripped = stripCommentsForLint(code);
+  if (/^\s*(?:import|export)\s/m.test(stripped)) {
+    throw new Error(
+      `Script${label ? ` "${label}"` : ""} uses ES module import/export syntax; TinyApp/TinyScene scripts must use classic pc.createScript and compile to ES5.`,
+    );
+  }
   const transformed = await transformAsync(code, {
+    ...(label ? { filename: label } : {}),
     babelrc: false,
     configFile: false,
     sourceType: "script",
@@ -70,8 +83,25 @@ export async function compileGameScript(code) {
     }]],
   });
   if (!transformed?.code)
-    throw new Error("Babel produced no ES5 game script output.");
-  const compressed = await minify(transformed.code, {
+    throw new Error(`Babel produced no ES5 game script output${label ? ` for "${label}"` : ""}.`);
+  return transformed.code;
+}
+
+export async function compileGameScript(input) {
+  let joined;
+  if (Array.isArray(input)) {
+    const parts = [];
+    for (const item of input) {
+      if (!item || !String(item.code || "").trim()) continue;
+      const es5 = await transpileSingleScript(item.code, item.filename || item.name);
+      parts.push(`//-----script:${item.name || "script"}-----\n${es5}`);
+    }
+    joined = parts.join("\n;\n");
+    if (!joined.trim()) return "";
+  } else {
+    joined = await transpileSingleScript(input, "");
+  }
+  const compressed = await minify(joined, {
     ecma: 5,
     compress: { arrows: false },
     mangle: true,
@@ -85,6 +115,34 @@ export async function compileGameScript(code) {
   if (!compressed.code)
     throw new Error("Terser produced no compressed game script output.");
   return `${compressed.code}\n`;
+}
+
+function collectReachableEntities(entities) {
+  if (!entities || typeof entities !== "object") return {};
+  let primaryRootId = null;
+  const undefinedParentIds = [];
+  for (const [id, ent] of Object.entries(entities)) {
+    if (!ent) continue;
+    if (ent.parent === null) primaryRootId = id;
+    else if (ent.parent === undefined) undefinedParentIds.push(id);
+  }
+  const roots = primaryRootId !== null ? [primaryRootId] : undefinedParentIds;
+  if (roots.length === 0) return {};
+  const reachable = {};
+  const stack = [...roots];
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (!id || reachable[id]) continue;
+    const ent = entities[id];
+    if (!ent) continue;
+    reachable[id] = ent;
+    if (Array.isArray(ent.children)) {
+      for (const cid of ent.children) {
+        if (typeof cid === "string" && !reachable[cid]) stack.push(cid);
+      }
+    }
+  }
+  return reachable;
 }
 
 async function mapWithConcurrency(values, limit, operation) {
@@ -528,6 +586,23 @@ function sceneDescriptorFrom(value) {
       ? candidate.projectSettings
       : {},
     assets: Array.isArray(candidate.assets) ? candidate.assets : [],
+    scripts: Array.isArray(candidate.scripts)
+      ? candidate.scripts
+          .filter((item) => item && typeof item === "object" && item.assetId !== undefined && item.assetId !== null)
+          .map((item) => ({
+            name: String(item.name || ""),
+            names: Array.isArray(item.names) && item.names.length > 0 ? item.names.map(String) : [String(item.name || "")],
+            assetId: String(item.assetId),
+            filename: typeof item.filename === "string" ? item.filename : undefined,
+            declaredNames: Array.isArray(item.declaredNames) ? item.declaredNames.map(String) : [],
+          }))
+      : [],
+    skippedBuiltinScripts: Array.isArray(candidate.skippedBuiltinScripts)
+      ? candidate.skippedBuiltinScripts.map(String)
+      : [],
+    scriptOrder: Array.isArray(candidate.scriptOrder)
+      ? candidate.scriptOrder.map(Number).filter(Number.isFinite)
+      : [],
     scriptSchemas: candidate.scriptSchemas && typeof candidate.scriptSchemas === "object" && !Array.isArray(candidate.scriptSchemas)
       ? candidate.scriptSchemas
       : {},
@@ -1195,16 +1270,18 @@ export class BuilderManager {
       assetOutput[id] = output;
     }
 
-    let scriptText = "";
+    const scriptParts = [];
     for (const script of descriptor.scripts) {
       const local = preparedById.get(script.assetId);
       if (!local?.path) continue;
-      scriptText += `\n//-----script:${script.name}-----\n`;
-      scriptText += await readFile(local.path, "utf8");
-      scriptText += "\n";
+      scriptParts.push({
+        name: script.name,
+        filename: script.filename || `${script.name}.js`,
+        code: await readFile(local.path, "utf8"),
+      });
     }
-    if (scriptText.trim()) {
-      const gameScript = await compileGameScript(scriptText);
+    const gameScript = scriptParts.length > 0 ? await compileGameScript(scriptParts) : "";
+    if (gameScript) {
       const scriptPath = join(buildRoot, "gamescript.js");
       await writeFile(scriptPath, gameScript);
       const relativeUrl = `${buildName}/gamescript.js`;
@@ -1454,10 +1531,17 @@ export class BuilderManager {
         pruneEntitiesInPlace(entities, removeIds);
       }
 
-      // 始终剥离编辑态 initTinyAppRoot，按选项剥离 sdsFlyCamera，移除 gsplat，收集非 sds* 脚本告警
+      // 过滤不可达孤立实体，避免字典中的孤立相机或节点进入最终 tinyscene.json 清单
+      const reachableEntities = collectReachableEntities(entities);
+      for (const id of Object.keys(entities)) {
+        if (!reachableEntities[id]) delete entities[id];
+      }
+
+      // 始终剥离编辑态 initTinyAppRoot，按选项剥离 sdsFlyCamera，移除 gsplat，并统计保留实体挂载的非内置脚本名
       const stripTargets = new Set(["initTinyAppRoot"]);
       if (stripFlyCamera) stripTargets.add("sdsFlyCamera");
-      for (const ent of Object.values(entities)) {
+      const mountedSceneScriptRefs = new Map();
+      for (const [, ent] of Object.entries(entities)) {
         if (ent?.components?.gsplat) {
           delete ent.components.gsplat;
         }
@@ -1475,12 +1559,57 @@ export class BuilderManager {
         }
         for (const scriptName of Object.keys(scriptComp.scripts)) {
           if (!scriptName.startsWith("sds")) {
-            warnings.push(`实体 "${ent.name || ent.resource_id}" 挂载了非内置脚本 "${scriptName}"，TinyScene 不会打包脚本代码。`);
+            const list = mountedSceneScriptRefs.get(scriptName) || [];
+            list.push(String(ent.name || ent.resource_id));
+            mountedSceneScriptRefs.set(scriptName, list);
           }
         }
         if (Object.keys(scriptComp.scripts).length === 0) {
           delete ent.components.script;
         }
+      }
+
+      // 仅保留最终场景保留实体实际引用的非内置脚本（按 settings.scripts 顺序排序并按 assetId 去重）
+      const scriptOrderRank = new Map(sceneDesc.scriptOrder.map((id, idx) => [String(id), idx]));
+      const skippedBuiltinSet = new Set(sceneDesc.skippedBuiltinScripts || []);
+      const keptSceneScriptMap = new Map();
+      const matchedSceneScriptNames = new Set();
+      for (const item of sceneDesc.scripts) {
+        const names = item.names.filter(
+          (name) => name && !name.startsWith("sds") && !stripTargets.has(name) && mountedSceneScriptRefs.has(name),
+        );
+        if (names.length === 0) continue;
+        const bucket = keptSceneScriptMap.get(item.assetId) || {
+          assetId: item.assetId,
+          name: names[0],
+          names: [],
+          filename: item.filename || `${names[0]}.js`,
+          declaredNames: Array.isArray(item.declaredNames) ? item.declaredNames : [],
+        };
+        for (const name of names) {
+          if (!bucket.names.includes(name)) bucket.names.push(name);
+          matchedSceneScriptNames.add(name);
+        }
+        keptSceneScriptMap.set(item.assetId, bucket);
+      }
+      const keptSceneScripts = [...keptSceneScriptMap.values()].sort((a, b) => {
+        const ra = scriptOrderRank.has(a.assetId) ? scriptOrderRank.get(a.assetId) : Number.MAX_SAFE_INTEGER;
+        const rb = scriptOrderRank.has(b.assetId) ? scriptOrderRank.get(b.assetId) : Number.MAX_SAFE_INTEGER;
+        return ra !== rb ? ra - rb : Number(a.assetId) - Number(b.assetId);
+      });
+      for (const item of keptSceneScripts) {
+        const extraDeclared = (item.declaredNames || []).filter((n) => !item.names.includes(n));
+        if (extraDeclared.length > 0) {
+          warnings.push(
+            `脚本资产 "${item.filename}" 还包含未直接挂载在场景保留实体上的脚本 [${extraDeclared.join(", ")}]，已按整文件打包以保留共用逻辑。`,
+          );
+        }
+      }
+      for (const [scriptName, entNames] of mountedSceneScriptRefs.entries()) {
+        if (matchedSceneScriptNames.has(scriptName) || skippedBuiltinSet.has(scriptName) || scriptName === "tween") {
+          continue;
+        }
+        warnings.push(`实体 "${entNames[0]}" 挂载了非内置脚本 "${scriptName}"，但未找到对应的脚本资产。`);
       }
 
       const sanitizedSettings = sanitizeSceneSettings(sceneDesc.settings);
@@ -1495,7 +1624,7 @@ export class BuilderManager {
       const usedSceneAssetIds = new Set();
       collectUsedSceneAssetIds(
         sanitizedSettings,
-        entities,
+        reachableEntities,
         sceneAssetMap,
         usedSceneAssetIds,
         sceneDesc.scriptSchemas,
@@ -1525,6 +1654,7 @@ export class BuilderManager {
       const allAssetIds = new Set();
       const resourceRequests = new Map();
       for (const asset of keptSceneAssets) allAssetIds.add(String(asset.id));
+      for (const script of keptSceneScripts) allAssetIds.add(String(script.assetId));
       collectAssetResourceRequests(keptSceneAssets, resourceRequests);
       for (const desc of childDescriptors.values()) {
         for (const asset of desc.assets) allAssetIds.add(String(asset.id));
@@ -1708,6 +1838,42 @@ export class BuilderManager {
         sceneAssetsOutput[id] = output;
       }
 
+      // 7.5 逐文件编译场景脚本并写入共享 blobs 池（../blobs/{hash}.js）
+      let sceneScriptRelUrl = null;
+      let sceneScriptHash = null;
+      if (keptSceneScripts.length > 0) {
+        const sceneScriptParts = [];
+        for (const script of keptSceneScripts) {
+          const local = preparedById.get(script.assetId);
+          if (!local?.path) {
+            throw new Error(`Scene script asset ${script.assetId} (${script.name}) was not prepared.`);
+          }
+          sceneScriptParts.push({
+            name: script.name,
+            filename: script.filename || `${script.name}.js`,
+            code: await readFile(local.path, "utf8"),
+          });
+        }
+        const compiledSceneScript = sceneScriptParts.length > 0 ? await compileGameScript(sceneScriptParts) : "";
+        if (compiledSceneScript) {
+          sceneScriptHash = md5(compiledSceneScript);
+          const blobsDir = join(prepared.tmpDirectory, "scenes", "blobs");
+          await mkdir(blobsDir, { recursive: true });
+          const scriptTmpPath = join(blobsDir, `${sceneScriptHash}.js`);
+          await writeFile(scriptTmpPath, compiledSceneScript);
+          sceneScriptRelUrl = `../blobs/${sceneScriptHash}.js`;
+          const scriptKey = `${prefix}/scenes/blobs/${sceneScriptHash}.js`;
+          uploads.set(scriptKey, {
+            key: scriptKey,
+            path: scriptTmpPath,
+            contentType: "text/javascript; charset=utf-8",
+            hash: sceneScriptHash,
+            cacheControl: IMMUTABLE_CACHE_CONTROL,
+            shared: true,
+          });
+        }
+      }
+
       // 8. 计算确定性内容指纹，先上传所有共享 blobs 与联动子 TinyApp 文件
       const contentHash = sha256(canonicalJson({
         name: sceneDesc.sceneName,
@@ -1715,6 +1881,7 @@ export class BuilderManager {
         projectSettings: sanitizedProjectSettings,
         entities,
         assets: sceneAssetsOutput,
+        ...(sceneScriptHash ? { scriptHash: sceneScriptHash } : {}),
       }));
 
       const preUploadFiles = [...uploads.values()];
@@ -1790,6 +1957,7 @@ export class BuilderManager {
           projectSettings: sanitizedProjectSettings,
           entities,
           assets: sceneAssetsOutput,
+          ...(sceneScriptRelUrl ? { scriptUrl: sceneScriptRelUrl } : {}),
         };
         manifestPath = join(buildRoot, "tinyscene.json");
         const manifestContent = `${JSON.stringify(manifest)}\n`;
