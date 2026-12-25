@@ -77,7 +77,7 @@ export async function analyzeClips(runtime,modelId,ids,hz,signal,loadTrack) {
 
 export function sourceFor(rows,analysis) {
   const options=rows.filter(r=>analysis[r.id]?.curve);
-  return options.find(r=>r.key==='explain') || options.find(r=>/^explain\d+$/.test(r.key)) || options[0];
+  return options.find(r=>r.key==='explain') || options.find(r=>r.group==='explain'||/^explain_?\d+$/.test(r.key)) || options[0];
 }
 
 export function mouthConfig(s,rows,analysis) {

@@ -253,6 +253,7 @@ Editor / Launch 页面，无需刷新页面。`plugin update` 会从添加时记
 
 在场景视口点击 **Custom → 标品数字人自动化配置**，从 Assets 拖入角色目录，预检主模型、动画及面部表现。
 生成目标取自当前页面的工程、分支和场景，项目需提供所选流程对应的 Tiny Runtime 脚本。
+生成时自动挂载 ctAnimVariants。单选 Model 可使用分区折叠和按 Base 状态机生成的动作下拉，入场 start 排在首位。可在 Model 的 Inspector 开启事件覆盖，逐项选择导航事件、筛选助手指令或绑定业务事件。点击「说明」可对照导航动作与助手指令的触发顺序和调用示例。动画映射可按默认秒数一键生成已绑定动作之间的全部双向过渡。
 安装、项目依赖和开发步骤见 [插件说明](plugins/custom-tools/README.md)。
 
 ### 本地 Editor 前端

@@ -271,6 +271,7 @@ includes it, you can also install by name with `pcbridge plugin add custom-tools
 Open **Custom → 标品数字人自动化配置** in the scene viewport. Drop a character folder from
 Assets to inspect the model, animations and facial tracks. Generation uses the current project,
 branch and scene. The project must provide the Tiny Runtime scripts for the chosen workflow.
+Every generated character includes ctAnimVariants. Select one Model to see collapsible settings and targets from its Base graph, starting with the intro state. Enable event overrides in the Model inspector to select individual navigation events, filter assistant commands, or bind a custom event. Open section help to compare navigation overrides with direct assistant commands and see examples. The animation panel can create transitions in both directions between all assigned clips using the default blend time.
 See the [plugin guide](plugins/custom-tools/README.md) for prerequisites and build instructions.
 
 ### Local Editor frontend

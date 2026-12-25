@@ -3,8 +3,10 @@ import {decisions} from './conflicts.js';
 import {advanced,DRIVER,modeOf} from './mouth.js';
 import {workflowErrors,canExplain} from './workflow.js';
 
+import {transitionErrors,transitionTable} from './transitions.js';
+import {BASE,variantPlan,variantAttributes,eventErrors} from './variants.js';
+export {BASE,mapping} from './variants.js';
 export const TEMPLATE_DIR = 'template';
-export const BASE = ['idle', 'walk', 'run', 'explain', 'stop', 'start'];
 export const SHAPES = ['jawOpen', 'eyeBlinkLeft', 'eyeBlinkRight'];
 export const defaults = {
   walkSpeed: 2, runSpeed: 4, defaultMouthSpeed: 1, blendShapeScale: 3,
@@ -29,14 +31,9 @@ export function facePolicy(s) {
   if (lip) order.push('sdsLipSync');
   if (blink) order.push('blinkEyes');
   const autoExplain=!!s.autoExplain && canExplain(s);
-  if(autoExplain)order.push('ctExplainOnSpeech');
+  order.push('ctAnimVariants');
   return {standard,mouth,eyes,lip,blink,sound,realtime,order,autoExplain};
 }
-const aliases = {
-  idle: ['待机', '站立'], walk: ['走路', '行走'], run: ['跑步'],
-  explain: ['talk', '讲解', '说话'], stop: ['到达', '庆祝'],
-  start: ['入场', '出场'], think: ['思考'], listen: ['倾听']
-};
 
 export function templateName(value) {
   return value.normalize('NFKC').replace(/\p{Script=Han}+/gu, chars =>
@@ -83,25 +80,6 @@ export function catalog(all, id) {
   return {folder,models,clips,role,model,templateFolder,graphFolder:animation || folder,byId,path};
 }
 
-export function mapping(clips) {
-  const extra = [...new Set(clips.flatMap(x => [lower(x.name),lower(x.fbx||'')]).filter(k => /^(idle|stop|explain)([2-9]|\d{2,})$/.test(k)))];
-  const result = [];
-  for (const key of [...BASE,'think','listen',...extra.sort()]) {
-    let matches = clips.filter(x => clean(x.name) === key);
-    if (!matches.length) matches = clips.filter(x => lower(x.name) === key);
-    if (!matches.length) matches = clips.filter(x => aliases[key]?.includes(lower(x.name)));
-    const fromFile=!matches.length;
-    if (fromFile) matches=clips.filter(x=>x.fbx && lower(x.fbx)===key);
-    if (!matches.length) matches=clips.filter(x=>x.fbx && aliases[key]?.includes(lower(x.fbx)));
-    if (!matches.length && !BASE.includes(key)) continue;
-    const clip = matches.length === 1 ? matches[0] : null;
-    result.push({key,loop:key !== 'start',id:clip?.id || 0,
-      ambiguous: matches.length > 1, fallback: !matches.length && key !== 'idle',
-      fromFile:!!clip && fromFile,alias: !!clip && !fromFile && lower(clip.name) !== key});
-  }
-  return result;
-}
-
 export function resolveRows(rows) {
   const idle = rows.find(r => r.key === 'idle')?.id;
   return rows.map(r => ({...r,id:r.fallback ? idle : r.id}));
@@ -138,6 +116,16 @@ export function check(s) {
   }
   for (const key of BASE) if (!keys.has(key)) errors.push('缺少状态 ' + key);
   const policy=facePolicy(s);
+  const plan=variantPlan(s);
+  errors.push(...transitionErrors(s),...eventErrors(s));
+  for(const [key,names] of Object.entries(plan.groups)) {
+    const members=s.rows.filter(r=>names.includes(r.key));
+    if(!s.rows.some(r=>r.key===key && !r.fallback && r.id))errors.push(key+' 请指定主动画');
+    if(new Set(members.map(r=>r.id).filter(Boolean)).size<members.filter(r=>r.id).length)
+      errors.push(key+' 组内动画重复，请替换或移除');
+  }
+  if(plan.enabled)for(const [event,target] of Object.entries(plan.events))
+    if(target && !s.rows.some(r=>r.key===target))errors.push(event+' 目标已移除，请重新选择');
   const needsJaw=advanced(s)?s.rows.some(r=>modeOf(s,r)!=='animation'):policy.lip;
   if (!s.shapes) (needsJaw||policy.standard ? errors : warnings).push(s.shapeError || '模型表情待检查');
   else {
@@ -168,7 +156,7 @@ export function check(s) {
 }
 export const graphName = s => s.name + '_AnimStateGraph';
 
-export function graph(rows) {
+export function graph(rows,blend=0,pairs=[]) {
   const states = {}, transitions = {}, parameters = {};
   ['START','ANY','END'].forEach((name,id) => {
     states[id] = {id,name,nodeType:id+3,posX:id===1?440:30,posY:[70,360,220][id]};
@@ -176,6 +164,10 @@ export function graph(rows) {
   const ordered = [...rows].sort((a,b) => Number(b.key==='start') - Number(a.key==='start'));
   const idle = ordered.findIndex(r => r.key === 'idle') + 3;
   transitions[0] = {from:0,to:3,conditions:{},defaultTransition:true,edgeType:1};
+  const {times,edges}=transitionTable(rows,blend,pairs);
+  const index=new Map(ordered.map((r,i)=>[r.key,i+3]));
+  const duration=(from,to)=>edges[from+'>'+to]??times[to];
+  const returnToStart=Object.keys(edges).some(path=>path.endsWith('>start'));
   let next=1, param=0;
   ordered.forEach(({key:name,loop},i) => {
     const id=i+3;
@@ -185,14 +177,19 @@ export function graph(rows) {
       posX:i ? Math.round(440 + 360*radius*Math.sin(angle)) : 225,
       posY:i ? Math.round(360 - 280*radius*Math.cos(angle)) : 70};
     if (!i) states[id].defaultState = true;
-    else {
+    if (i || returnToStart) {
       parameters[param++]={name,type:'TRIGGER',value:false};
-      transitions[next++]={from:1,to:id,edgeType:3,exitTime:0,interruptionSource:'NONE',
+      transitions[next++]={from:1,to:id,time:times[name],edgeType:3,exitTime:0,interruptionSource:times[name]?'NEXT_STATE':'NONE',
         conditions:{0:{parameterName:name,predicate:'EQUAL_TO',value:true}}};
     }
     if (!i || (!loop && id !== idle))
-      transitions[next++]={from:id,to:idle,edgeType:1,exitTime:1,interruptionSource:'NONE',conditions:{}};
+      transitions[next++]={from:id,to:idle,time:duration(name,'idle'),edgeType:1,exitTime:1,interruptionSource:duration(name,'idle')?'NEXT_STATE':'NONE',conditions:{}};
   });
+  for(const [path,time] of Object.entries(edges)) {
+    const [from,to]=path.split('>');
+    transitions[next++]={from:index.get(from),to:index.get(to),time,edgeType:1,exitTime:0,interruptionSource:'NEXT_STATE',
+      conditions:{0:{parameterName:to,predicate:'EQUAL_TO',value:true}}};
+  }
   return {states,parameters,transitions,layers:{0:{name:'Base',blendType:'OVERWRITE',weight:1,
     states:Object.keys(states).map(Number),transitions:Object.keys(transitions).map(Number)}}};
 }
@@ -217,7 +214,7 @@ export function components(s,graphId,guid,getDefault) {
   if (policy.blink) scripts.blinkEyes=script({
     rightEyeMorphName:'eyeBlinkRight',leftEyeMorphName:'eyeBlinkLeft',blinkDelay:0.1,blinkDuration:0.3,blinkLoop:1.2
   });
-  if (policy.autoExplain) scripts.ctExplainOnSpeech=script({slotName:'assistant',releaseDelay:0.12});
+  scripts.ctAnimVariants=script({...variantAttributes(s),autoExplain:policy.autoExplain});
   if (policy.sound) {
     const sound = getDefault('sound');
     data.sound = {...sound,positional:false,enabled:true,slots:{1:{...sound.slots?.[1],name:'assistant',autoPlay:false,loop:false}}};

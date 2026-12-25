@@ -20,8 +20,25 @@ pcbridge plugin info custom-tools
 ### 项目准备
 
 - 打开带编辑权限的 PlayCanvas 场景。项目应已有 `sdsAudioPlayer`、`sdsAssistant`，标准语音驱动还需要 `sdsLipSync`。这些脚本由项目的 Tiny Runtime 提供，不随插件分发。
-- 辅助脚本 `blinkEyes`、`ctMouthDriver` 和 `ctExplainOnSpeech` 已内嵌。若需在项目中创建或解析脚本，先准备 Assets 根目录下的 `Scripts` 文件夹，再点击界面中的相应安装按钮。宿主需支持加载所用的自定义脚本。
+- 辅助脚本 `blinkEyes`、`ctMouthDriver` 和 `ctAnimVariants` 已内嵌。若需在项目中创建或解析脚本，先准备 Assets 根目录下的 `Scripts` 文件夹，再点击界面中的相应安装按钮。宿主需支持加载所用的自定义脚本。
 - 首次验证建议用新的角色名及模板名。扫描目录只做预检，点击安装脚本或确认生成才会写入当前工程。生成和 TinyApp 发布是两项独立操作。
+
+## 动画变体与过渡
+
+1. 「动画映射」从入场 start 开始，随后是 idle、walk、run、explain、stop。每组变体显示在主状态下方。比如 `idle`、`idle_1`、`idle_2` 对应三个同名 Trigger。识别覆盖标准六态以及 think 和 listen，兼容大小写、数字后缀、中文别名、talk 和来源 FBX。只有编号片段时，最小编号补主状态。相同优先级的同名候选仍需手选。
+2. 点击主状态右侧的 **＋** 添加变体，为每段选择资源或拖入动画。可分别指定是否循环和口型策略。「添加动画」可创建独立动作，手填的 `wave` 与 `wave_1` 也可以组成一组。
+3. **脚本挂载**　生成时自动在 Model 上挂载 ctAnimVariants。插件会复用已有脚本，缺失时在 Assets/Scripts 中创建并解析，保留已有源码。扫描目录不会写入资源。「事件覆盖」默认自动，只有识别到多段动作时才接管事件。选择开启可重映射单段动作，关闭时仍保留脚本和手动调用。
+4. **动作选择** 默认每次收到指令按顺序换一段，可切换为随机且不连续重复。当前段自身是否重复由「循环」决定。开启「事件覆盖」后展开「事件接收与动作覆盖」，逐项指定接收来源、动作名筛选、导航动作和业务消息。生成后可在 Model → Script → ctAnimVariants 中继续修改，悬停字段名查看中文说明。
+5. **过渡时间**　设置「默认过渡（秒）」后，展开「按方向设置过渡」，点击「一键生成全部过渡」。每两个已绑定的状态都会生成两个方向，包含变体、自定义动作和有独立动画的入场。跳过自身、未分配和跟随 idle 的项。4 个动作共 12 条，6 个动作共 30 条。自动项跟随默认秒数，手动修改后只保留该方向的值，0 为直接切换。重复点击可补齐新增动作，「清除自动项」保留手动设置。单独添加的方向规则也适用于同组变体。匹配时方向优先，其次是目标动作，再次是默认值。
+6. 「重新识别」会重建映射并清空单独设置的方向和事件。覆盖已有状态机时以本次配置为准，需要保留手改内容可选择先备份。
+
+旧项目若提示缺少事件配置属性，请先备份定制内容，再把新版 runtime/ctAnimVariants.js 合入原脚本并重新解析。插件不会覆盖已有脚本源码。
+
+单选 Model 时，Custom Tools 会将 ctAnimVariants 分成可折叠的「播放设置」「导航动作」「助手指令」「自定义事件」「语音联动」。目标下拉从当前数字人的 Base 状态机和已绑定动画读取，入场排在首位。「只接收这些动作」支持多选，全部取消时接收所有助手指令。旧目标失效时标注「未绑定」，不会自动替换。分区与下拉由编辑器插件提供，宿主播放无需安装插件。
+
+分区标题显示当前接管数量或接收范围。点「说明」查看典型场景、消息来源及调用代码，悬停字段名查看各选项的行为。
+
+运行时调用和宿主要求见 [RUNTIME.md](./RUNTIME.md)。
 
 ## 配置窗口
 
@@ -54,9 +71,9 @@ pcbridge plugin info custom-tools
 
 ### B 美术动画或贴图
 
-当 explain 已绑定独立于 idle 的动画时，默认勾选「播放语音时自动进入讲解」。ctExplainOnSpeech 监听 assistant 音槽，在待机时触发 explain，暂停时退出，结束后约 0.12 秒回到 idle。连续短句之间留有缓冲。若语音开始时正在走路、跑步或播放其他动作，等角色回到待机且语音仍在播放才开始讲解。脚本不向嘴部写入权重，也不接管业务主动触发的讲解。需要业务自行切换动作时取消此选项。
+当 explain 已绑定独立于 idle 的动画时，默认勾选「播放语音时自动进入讲解」。ctAnimVariants 监听所选音槽（默认 assistant），在待机时触发 explain，暂停时退出，结束后默认等待 0.12 秒回到 idle，可修改「停音等待」。连续短句之间留有缓冲。若语音开始时正在走路、跑步或播放其他动作，等角色回到待机且语音仍在播放才开始讲解。脚本不向嘴部写入权重，也不接管业务主动触发的讲解。需要业务自行切换动作时取消此选项。
 
-该功能需安装并解析 ctExplainOnSpeech.js，且微信宿主实际加载 TinyApp 随包脚本。重新导出后确认 tinyapp.json 含 scriptUrl，Model 上的 ctExplainOnSpeech 排在 sdsAssistant 之后。如果音频由外部播放器播放，不经过 assistant 音槽，请由宿主在语音开始时调用 assistant.playAnim('explain')，停音时仅在仍处于讲解状态时调用 assistant.playAnim('idle')。
+自动讲解开关与事件覆盖独立。微信宿主需要实际加载 TinyApp 随包脚本。重新导出后确认 tinyapp.json 含 scriptUrl，Model 上的 ctAnimVariants 排在 sdsAssistant 之后。如果音频由外部播放器播放，不经过 assistant 音槽，请由宿主在语音开始时调用 assistant.playAnim('explain')，停音时仅在仍处于讲解状态时调用 assistant.playAnim('idle')。
 
 保留原模型、材质、动作和关键帧。没有语音唇形驱动，不创建 CTJawFree 副本，不新增程序眨眼和分析音槽。两种情况均保留 sdsAudioPlayer 与 sdsAssistant。
 
@@ -85,7 +102,7 @@ pcbridge plugin info custom-tools
 - 实例直接挂在本页已加载场景的 Root 下。覆盖时复用该层已有实例，只有嵌套实例时保留其父子关系并补建一个根层实例。切换场景、分支或项目后请重新选择目录。切换期间已完成的写入可能保留在原项目，工具不会在新场景继续写入。
 - 场景 Root 下保留一个关联实例，子实体 Model 默认绕 Y 轴旋转 180°，等比缩放 1。可在高级参数调整。模型复用已有材质映射。
 - 标准状态为 start、idle、walk、run、explain、stop。入口 start 播放后进入 idle。缺少 idle 须手选，其他缺失基础动作默认跟随 idle。talk 为 explain 的别名，编号动作、think 和 listen 有资源才加入。特殊动作需自行确认，工具不负责骨骼重定向。
-- 标品子节点使用 Model (Legacy)、Anim、Script，以及按需添加的 Sound。脚本顺序为 sdsAudioPlayer、sdsAssistant、sdsLipSync、blinkEyes，前两个必挂，后两个按嘴和眼的 BlendShape 通道分别启用。缺少 BlendShape 时保留前两个。开启实时口型分析时，Sound 的 Positional 固定关闭。
+- 标品子节点使用 Model (Legacy)、Anim、Script，以及按需添加的 Sound。先挂载 sdsAudioPlayer 和 sdsAssistant，再按嘴和眼的 BlendShape 通道分别启用 sdsLipSync 和 blinkEyes，最后挂载 ctAnimVariants。开启实时口型分析时，Sound 的 Positional 固定关闭。
 - 可选 ctMouthDriver 与 sdsLipSync 互斥，仍可使用 blinkEyes。混合驱动默认 20 Hz、开合倍率 1、收嘴 0.12 秒。旧宿主不支持随包脚本时请关闭脚本眨眼，保留美术眨眼动画。
 - 生成器不会自动发布，也不会改动项目运行库或创建 TinyApp 初始化环境。语音测试需在已经完成 TinyApp 初始化的环境进行。工程原有的 testTinyApp.js 写死了其他角色名，请勿直接用于新角色。
 - 若创建异常，工具会对确认属于本次操作且未进入 Template 提交流程的新增内容尝试清理。提交后响应不明确时会保留关联资源并提示核对，先检查 Assets 和层级再重试。

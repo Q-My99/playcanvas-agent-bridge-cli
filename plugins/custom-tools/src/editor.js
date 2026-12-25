@@ -2,6 +2,10 @@ import css from './panel.css' with { type:'text' };
 import { view, icon } from './view.js';
 import { TEMPLATE_DIR, BASE, SHAPES, mapping, resolveRows, defaults, check, graphName, templateName, validName, facePolicy, facingYaw, modelRotation } from './core.js';
 import {workflows,chooseWorkflow,needsReview,canExplain} from './workflow.js';
+import {boundStates,completePairs,transitionErrors} from './transitions.js';
+import {mountAnimInspector} from './anim-inspector.js';
+import {eventView} from './event-view.js';
+import {eventDefaults,eventErrors,addVariant,variantPlan} from './variants.js';
 import { bridge } from './bridge.js';
 import {summary} from './conflicts.js';
 import {conflictView} from './conflict-view.js';
@@ -11,6 +15,7 @@ function mount() {
   const config=window.config;
   if (!config?.project?.id || editor.isCodeEditor===true || !editor.api.globals.entities) return;
   const api=bridge(editor,pc,runtimeApp,config);
+  mountAnimInspector(editor,plugin);
   const viewport=editor.call('layout.viewport')?.dom;
   if (!viewport) return;
   const host=document.createElement('div');
@@ -22,6 +27,7 @@ function mount() {
   host.append(style);
   viewport.append(host);
   const el=Object.fromEntries([...host.querySelectorAll('[data-ui]')].map(x=>[x.dataset.ui,x]));
+  const eventFields=eventView(el,addOption,refresh);
   const globalEvents=new AbortController();
   let state=null, busy=false, disposed=false, drag=null, loading, result=null;
   let trackCheck,navigation;
@@ -78,7 +84,7 @@ function mount() {
     if(s.shapeError)add(el.retry,'重新检测模型表情');
     if(!s.workflow && s.evidence)add(el.flow,'选择口型工作流');
     if(needsReview(s) && !s.artChecked)add(el.artReview,'核对面部表现');
-    for(const field of ['installExplain','installBlink','install'])
+    for(const field of ['installBlink','install'])
       if(!el[field].hidden && el[field].parentElement?.closest('[hidden]:not([data-pane])')==null)
         add(el[field],el[field].textContent);
     if(advanced(s)&&!s.hostReady)add(el.hostReady.closest('label'),'核实小程序宿主兼容性');
@@ -91,9 +97,14 @@ function mount() {
     for (const label of [...el.params.children,...el.modelParams.children]){
       if(!label.hidden && errors.includes('参数无效 '+label.title)) add(label.querySelector('input'),'检查'+label.textContent);
     }
+    for(const field of [el.blend,...el.blendRows.querySelectorAll('input')])
+      if(!field.validity.valid || field===el.blend && !field.value)add(field,'检查过渡时间');
+    if(transitionErrors(s).length&&!problems.some(p=>p.text==='检查过渡时间'))add(el.pairs,'检查过渡方向与时间');
+    if(errors.some(e=>e.startsWith('navigator_')&&e.includes('目标已移除')))add(el.navRows,'检查导航事件');
+    for(const issue of eventErrors(s))add(issue.startsWith('停音')?el.speechFields:issue.startsWith('讲解')?el.eventSources:el.customFields,issue);
     const seen=new Set();
     resolveRows(s.rows).forEach((row,i)=>{
-      if(!row.id || !row.key || seen.has(row.key) || !/^[\p{L}\p{N}_-]+$/u.test(row.key))
+      if(!row.id || !row.key || errors.some(e=>e.startsWith(row.key+' 组内')||e===row.key+' 请指定主动画') || seen.has(row.key) || !/^[\p{L}\p{N}_-]+$/u.test(row.key))
         add(el.rows.children[i],'检查动画 '+(row.key||'名称'));
       seen.add(row.key);
     });
@@ -281,7 +292,6 @@ function mount() {
     el[field].onchange=()=>{state[field]=el[field].checked;refresh();};
   el.install.onclick=()=>installScript('ctMouthDriver');
   el.installBlink.onclick=()=>installScript('blinkEyes');
-  el.installExplain.onclick=()=>installScript('ctExplainOnSpeech');
   el.autoExplain.onchange=()=>{state.autoExplain=el.autoExplain.checked;refresh();};
   async function installScript(name) {
     if(busy || !state)return;
@@ -308,7 +318,7 @@ function mount() {
   el.rescan.onclick=()=>attempt(()=>{
     state.choices={};
     const c=api.scan(state.catalog.folder.id);
-    state.catalog=c;state.rows=mapping(c.clips);
+    state.catalog=c;state.rows=mapping(c.clips);state.navTargets={};state.pairs=[];
     showCatalog();
     chooseModel(c.models.some(x=>x.id===state.modelId)?state.modelId:0,state.confirmed);
   });
@@ -338,7 +348,9 @@ function mount() {
     result=null;
     state={context:target.key,catalog:c,role:c.role,name:templateName(c.role),edited:false,choices:{},
       workflow:'',mouthDriveMode:'passthrough',blink:false,realtime:true,keepSound:false,hz:20,mouthScale:1,release:0.12,compensate:true,spectrum:false,hostReady:false,
+      variantMode:'auto',variantOrder:'sequence',eventOptions:{...eventDefaults},blend:0,pairs:[],navTargets:{},
       lip:true,repair:true,select:true,rows:mapping(c.clips),params:{...defaults}};
+    el.variantMode.value='auto';el.variantOrder.value='sequence';el.blend.value='0';
     el.mode.value=state.mouthDriveMode;
     el.facing.value='+Z';
     for(const key of ['hz','mouthScale','release'])el[key].value=state[key];
@@ -396,29 +408,138 @@ function mount() {
     }
     refresh();
   }
+  el.allPairs.onclick=()=>{
+    state.pairs=completePairs(state);
+    renderPairs();refresh();
+  };
+  el.clearAuto.onclick=()=>{
+    state.pairs=state.pairs.filter(p=>!p.automatic);
+    renderPairs();refresh();
+  };
+  el.addPair.onclick=()=>{
+    const s=state;
+    const names=boundStates(s.rows),used=new Set(s.pairs.map(p=>p.from+'>'+p.to));
+    for(const from of names) {
+      const to=names.find(key=>key!==from && !used.has(from+'>'+key));
+      if(to){s.pairs.push({from,to,time:s.blend});break;}
+    }
+    renderPairs();refresh();el.pairs.lastElementChild.querySelector('select').focus();
+  };
+  function renderPairs() {
+    const s=state;
+    el.pairs.replaceChildren();
+    for(const p of s.pairs) {
+      const box=document.createElement('div');
+      box.className='ct-pair';
+      function endpoint(field) {
+        if(p.automatic || p.exact) {
+          const name=document.createElement('span');
+          name.textContent=name.title=p[field];name.className='ell';
+          return name;
+        }
+        const sel=document.createElement('select');
+        sel.setAttribute('aria-label',field==='from'?'过渡来源':'过渡目标');
+        for(const r of s.rows)if(r.key)addOption(sel,r.key,r.key);
+        if(!s.rows.some(r=>r.key===p[field]))addOption(sel,'已移除 · '+p[field],p[field]);
+        sel.value=p[field];
+        sel.onchange=()=>{p[field]=sel.value;refresh();};
+        return sel;
+      }
+      const input=document.createElement('input'),del=document.createElement('button');
+      input.type='number';input.min='0';input.step='any';input.required=true;input.value=p.time;
+      input.setAttribute('aria-label',p.from+' 到 '+p.to+' 过渡秒数');
+      if(p.automatic){input.title='跟随默认过渡，编辑后单独保存';input.className='ct-inherited';}
+      input.oninput=()=>{
+        if(p.automatic){delete p.automatic;p.exact=true;input.title='单独设置';input.className='';}
+        p.time=input.valueAsNumber;refresh();
+      };
+      del.innerHTML=icon('close');del.setAttribute('aria-label','移除过渡');
+      del.onclick=()=>{s.pairs.splice(s.pairs.indexOf(p),1);renderPairs();refresh();};
+      box.append(endpoint('from'),'→',endpoint('to'),input,del);el.pairs.append(box);
+    }
+  }
+
+  function renderMotionOptions() {
+    renderPairs();
+    const s=state;
+    el.blendRows.replaceChildren();
+    for(const row of s.rows) {
+      const label=document.createElement('label'),name=document.createElement('span'),input=document.createElement('input');
+      name.textContent=row.key||'自定义动作';
+      input.type='number';input.step='any';input.min='0';
+      input.value=row.blend??'';input.placeholder=String(s.blend);
+      input.setAttribute('aria-label',name.textContent+' 过渡秒数');
+      input.oninput=()=>{
+        row.blend=input.value===''&&!input.validity.badInput?undefined:input.valueAsNumber;
+        refresh();
+      };
+      label.append(name,input);el.blendRows.append(label);
+    }
+    eventFields.render(s);
+  }
+  function motionSummary(s) {
+    const {groups,enabled}=variantPlan(s);
+    const names=Object.keys(groups).map(key=>key+' × '+groups[key].length);
+    el.variantOrder.disabled=!enabled;
+    const bound=new Set(boundStates(s.rows));
+    const valid=s.pairs.filter(p=>!p.automatic || (bound.has(p.from)&&bound.has(p.to)));
+    if(valid.length!==s.pairs.length){s.pairs=valid;renderPairs();}
+    const count=bound.size*(bound.size-1);
+    el.allPairs.disabled=!count || !Number.isFinite(s.blend) || s.blend<0;
+    el.allPairs.textContent='一键生成全部过渡（'+count+'）';
+    el.clearAuto.hidden=!s.pairs.some(p=>p.automatic);
+    el.pairCount.textContent='已设 '+s.pairs.length+' 条';
+    const assigned=s.pairs.filter(p=>bound.has(p.from)&&bound.has(p.to)&&p.from!==p.to);
+    el.addPair.disabled=el.allPairs.disabled || new Set(assigned.map(p=>p.from+'>'+p.to)).size>=count;
+    el.navRules.hidden=!enabled;
+    eventFields.update(s);
+    el.installVariants.hidden=api.driverStatus('ctAnimVariants').ready;
+    el.installVariants.title='在 Scripts 目录创建或解析 ctAnimVariants.js，保留已有源码';
+    el.variantHint.textContent=(names.join('、')||'单动作')+' · '+(enabled?'事件覆盖已开启':'沿用原有事件')+
+      (el.installVariants.hidden?' · 将挂载 ctAnimVariants':' · 生成时自动安装并挂载 ctAnimVariants');
+    el.variantHint.title=enabled?'每次收到动画指令切换一次，navigator_wait 延后一帧':'开启后可指定导航事件对应的动画';
+  }
+  el.installVariants.onclick=()=>installScript('ctAnimVariants');
+  el.variantMode.onchange=()=>{state.variantMode=el.variantMode.value;refresh();if(!el.navRules.hidden)el.navRules.open=true;};
+  el.variantOrder.onchange=()=>{state.variantOrder=el.variantOrder.value;refresh();};
+  el.blend.oninput=()=>{
+    state.blend=el.blend.valueAsNumber;
+    state.pairs.forEach((pair,i)=>{
+      if(!pair.automatic)return;
+      pair.time=state.blend;
+      el.pairs.children[i].querySelector('input').value=el.blend.value;
+    });
+    for(const field of el.blendRows.querySelectorAll('input'))field.placeholder=el.blend.value;
+    refresh();
+  };
+
   function renderRows() {
     release(rowDrops);
     el.rows.replaceChildren();
     const s=state,c=s.catalog;
+    // Keep each numbered take next to its primary binding.
+    s.rows=s.rows.filter(r=>!r.group).flatMap(r=>r.custom?[r]:[r,...s.rows.filter(v=>v.group===r.key)]);
+    renderMotionOptions();
+    const groups=variantPlan(s).groups;
     for (const r of s.rows) {
       const div=document.createElement('div');
-      div.className='row';
+      div.className=r.group?'row ct-variation':'row';
       const key=document.createElement(r.custom?'input':'span');
       if (r.custom) {
         key.placeholder='自定义状态';key.value=r.key;
-        key.oninput=()=>{r.key=key.value.trim();refresh();};
+        key.oninput=()=>{r.key=key.value.trim();renderMotionOptions();refresh();};
       } else key.textContent=r.key;
       if(!r.custom){
         const label=({idle:'待机',walk:'行走',run:'跑步',explain:'讲解',stop:'到达',start:'入场',think:'思考',listen:'倾听'})[r.key];
         if(typeof label==='string'){
           const english=document.createElement('small');
-          english.textContent=r.key;key.textContent=label;key.append(english);
+          english.textContent=r.key+(groups[r.key]?' × '+groups[r.key].length:'');key.textContent=label;key.append(english);
         }
       }else key.setAttribute('aria-label','自定义状态名');
       const sel=document.createElement('select');
       sel.setAttribute('aria-label',r.key+' 动画');
       addOption(sel,'请选择动画',0);
-      if (r.key!=='idle' && !r.custom) addOption(sel,'跟随 idle','idle');
+      if (r.key!=='idle' && !r.custom && !r.group) addOption(sel,'跟随 idle','idle');
       for (const a of c.clips) addOption(sel,a.name+'  ·  #'+a.id,a.id,c.path(a));
       sel.value=r.fallback?'idle':String(r.id);
       function assign(v) {
@@ -436,7 +557,7 @@ function mount() {
       loc.innerHTML=icon('locate');loc.title='在 Assets 中定位';
       loc.setAttribute('aria-label','定位 '+(r.key||'动画'));
       loop.setAttribute('aria-label',(r.key||'自定义动画')+' 循环播放');
-      loc.onclick=()=>locate(r.fallback?s.rows[0].id:r.id);
+      loc.onclick=()=>locate(r.fallback?s.rows.find(item=>item.key==='idle')?.id:r.id);
       const strategy=document.createElement('select');
       strategy.className='strategy';strategy.title='动作口型策略';strategy.setAttribute('aria-label',(r.key||'自定义动画')+' 口型策略');
       addOption(strategy,'继承默认','');
@@ -444,10 +565,25 @@ function mount() {
       strategy.value=r.mode||'';
       strategy.onchange=()=>{r.mode=strategy.value;refresh();};
       div.append(key,sel,loop,info,strategy,loc);
+      if (!r.custom && !r.group) {
+        const plus=document.createElement('button');
+        plus.className='ct-add-variant';plus.innerHTML=icon('plus');
+        plus.title='添加 '+r.key+' 变体';plus.setAttribute('aria-label',plus.title);
+        plus.onclick=()=>{
+          const added=addVariant(s.rows,r);
+          renderRows();refresh();
+          el.rows.children[s.rows.indexOf(added)].children[1].focus();
+        };
+        if(!BASE.includes(r.key))key.append(plus);
+        else div.append(plus);
+      }
       if (!BASE.includes(r.key) || r.custom) {
         const del=document.createElement('button');
         del.innerHTML=icon('close');del.title='移除此状态';del.setAttribute('aria-label','移除 '+(r.key||'自定义动作'));
-        del.onclick=()=>{s.rows.splice(s.rows.indexOf(r),1);renderRows();refresh();};
+        del.onclick=()=>{
+          s.rows=s.rows.filter(row=>row!==r && (r.custom || row.group!==r.key));
+          renderRows();refresh();
+        };
         div.append(del);
       }
       el.rows.append(div);
@@ -518,9 +654,8 @@ function mount() {
     if (art && !canExplain(s)) s.autoExplain=false;
     el.autoExplain.disabled=!canExplain(s);
     el.autoExplain.checked=!!s.autoExplain && canExplain(s);
-    el.installExplain.hidden=!el.autoExplain.checked||api.driverStatus('ctExplainOnSpeech').ready;
     el.explainHint.textContent=!canExplain(s)?'请先为讲解绑定独立的 talk 或 explain 动画。':
-      s.autoExplain?'播放语音时从待机切到讲解，停音后回到待机。需要宿主支持随包脚本。':'由业务侧调用 playAnim 切换动作。';
+      s.autoExplain?'根据音槽状态从待机切到讲解，停音后回待机。若业务已经发送 explain 和 idle，建议关闭。':'业务只发送 assistant_say 时可开启。已发送 explain 和 idle 时可继续由助手控制。';
     el.voiceModes.hidden=!voice||pending;
     el.eyeOptions.hidden=!voice||pending;
     el.basis.classList.toggle('warn',pending||needsReview(s)&&!s.artChecked);
@@ -596,7 +731,7 @@ function mount() {
     const s=state;
     if (!s || disposed || busy) return;
     const c=s.catalog;
-    analyze(s);flowView(s);
+    analyze(s);flowView(s);motionSummary(s);
     const art=s.workflow==='art',voice=s.workflow==='voice';
     const modern=advanced(s),driver=api.driverStatus();
     const features=facePolicy(s);
@@ -712,7 +847,8 @@ function mount() {
       const removal=plan.some(p=>p.action==='remove');
       const t=plan.find(p=>p.asset.type==='template' && p.action!=='rename');
       const n=t?api.instances(t.asset.id):0;
-      el.reviewText.textContent=[el.scene.textContent,el.output.textContent,el.instancePath.textContent,workflows[state.workflow],summary(plan),
+      el.reviewText.textContent=[el.scene.textContent,el.output.textContent,
+        api.driverStatus('ctAnimVariants').ready?'挂载 ctAnimVariants':'安装并挂载 Scripts/ctAnimVariants.js',el.instancePath.textContent,workflows[state.workflow],summary(plan),
         n?'更新当前场景的关联实例，Root 下已有 '+n+' 个直属实例，不重复创建。':'在当前场景 Root 下新增一个直属实例，保留已有实例的层级。',
         removal?'删除不可撤销。将检查其他场景及资源引用，验证新资源后再删除旧 ID。':''
       ].filter(Boolean).join('\n\n');
@@ -740,6 +876,7 @@ function mount() {
       el.report.className='report ok';el.result.hidden=false;el.cancel.textContent='完成';
       if (result.backups?.length) el.report.textContent+=' 已保留 '+result.backups.map(x=>x.name+' #'+x.id).join('、');
       state.catalog=api.scan(state.catalog.folder.id);
+      motionSummary(state);
       state.choices={};el.conflicts.hidden=true;
     } catch(e) {
       const failure=e.message;

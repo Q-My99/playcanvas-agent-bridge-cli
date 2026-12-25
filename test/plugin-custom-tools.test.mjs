@@ -46,7 +46,7 @@ test("custom-tools installs from the bundled catalog without network access and 
   assert.deepEqual(pages.get("tab:0"), [{ id: info.id, version: info.version, code }]);
   assert.deepEqual(pages.get("tab:1"), []);
   assert.match(code, /custom-tools-host/);
-  for (const script of ["ctMouthDriver", "ctExplainOnSpeech", "blinkEyes"]) {
+  for (const script of ["ctMouthDriver", "ctExplainOnSpeech", "ctAnimVariants", "blinkEyes"]) {
     assert.ok(code.includes(`pc.createScript('${script}')`), `missing embedded script ${script}`);
   }
   await host.setEnabled(info.id, false);

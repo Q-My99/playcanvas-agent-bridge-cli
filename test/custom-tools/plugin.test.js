@@ -1,3 +1,5 @@
+import source from '../../plugins/custom-tools/runtime/ctAnimVariants.js' with {type:'text'};
+const controlAttrs=Object.fromEntries([...source.matchAll(/CtAnimVariants\.attributes\.add\('[^']+',(\{.*\})\);/g)].map(m=>{const a=JSON.parse(m[1]);return [a.name,a];}));
 import {test,expect} from 'bun:test';
 import {catalog,templateName,validName,mapping,resolveRows,graph,components,defaults,check,inspectModel} from '../../plugins/custom-tools/src/core.js';
 import {bridge} from '../../plugins/custom-tools/src/bridge.js';
@@ -35,11 +37,11 @@ test('只取拖入目录的资源，主模型需确认',()=>{
 });
 test('别名、同名冲突、编号动作和 idle 替代',()=>{
   const s=sample();
-  expect(resolveRows(s.rows).map(x=>x.id)).toEqual([5,6,7,8,5,5]);
-  s.rows[0].id=6;
+  expect(resolveRows(s.rows).map(x=>x.id)).toEqual([5,5,6,7,8,5]);
+  s.rows.find(r=>r.key==='idle').id=6;
   expect(resolveRows(s.rows).at(-1).id).toBe(6);
   const rows=mapping([...s.catalog.clips,asset(31,'animation','idle'),asset(32,'animation','explain2'),asset(33,'animation','listen')]);
-  expect(rows[0].ambiguous).toBe(true);
+  expect(rows.find(r=>r.key==='idle').ambiguous).toBe(true);
   expect(rows.at(-1).key).toBe('explain2');
   expect(rows.some(r=>r.key==='listen')).toBe(true);
   expect(check({...s,rows}).errors.length).toBeGreaterThan(0);
@@ -64,12 +66,12 @@ test('口型缺失与未加载分开检查，基础模式可用',()=>{
   s.lip=false;
   expect(check(s).errors).toEqual([]);
   const c=components(s,21,'self',()=>({}));
-  expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant']);
+  expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctAnimVariants']);
   expect(c.sound).toBeUndefined();
 });
 test('脚本顺序、实体自引用、表情检测和动画引用',()=>{
   const c=components(sample(),21,'self',()=>({}));
-  expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant','sdsLipSync']);
+  expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant','sdsLipSync','ctAnimVariants']);
   expect(c.script.scripts.sdsLipSync.attributes.fallbackAudioPlayerEntity).toBe('self');
   expect(c.sound.slots[1].name).toBe('assistant');
   expect(c.anim.animationAssets['Base:explain'].asset).toBe(8);
@@ -107,15 +109,16 @@ function fixture() {
   tree.set('root',entities.root);
   const g={assets,entities,selection:{set:()=>log.push('select')},schema:{components:{getDefaultData:()=>({})}},branchId:'main'};
   const config={project:{id:145437},scene:{id:177376}};
-  const editor={api:{globals:g},call:k=>k==='permissions:write'?true:{get:()=>true}};
+  const editor={api:{globals:g},call:(k,name)=>k==='permissions:write'?true:{get:key=>key==='id'?92:name==='ctAnimVariants'?controlAttrs:true}};
   const api=bridge(editor,{guid:{create:()=>crypto.randomUUID()}},{assets:{get:()=>({type:'model',resource})}},config);
   const state={...sample(),context:api.context()};
-  return {state,log,assets,entities,db,config,api,g,tree,observer,run:()=>api.generate(state,()=>{},()=>true)};
+  return {state,log,assets,entities,db,config,api,g,tree,observer,editor,run:()=>api.generate(state,()=>{},()=>true)};
 }
 test('完整模拟生成，重复生成不能覆盖',async()=>{
   const f=fixture();
   expect((await f.run()).name).toBe('MaoDuoLi');
   expect(f.log).toEqual(['folder','graph','entity','template','select']);
+  expect(f.db.get(22).get('data.entities.saved.components.script.scripts.ctAnimVariants.attributes.overrideEnabled')).toBe(false);
   expect(f.db.get(20).get('name')).toBe('template');
   expect(f.db.get(22).get('path')).toEqual([1,20]);
   expect(f.db.get(21).get('path')).toEqual([1,2]);
@@ -184,4 +187,36 @@ test('创建实体前失败，仅清理本次创建的状态机',async()=>{
   await expect(f.run()).rejects.toThrow('模拟失败');
   expect(f.db.has(21)).toBe(false);
   expect(f.db.has(12)).toBe(true);
+});
+
+test('生成前复查，缺脚本时自动安装一次，后续复用',async()=>{
+  const f=fixture(),call=f.editor.call,createFolder=f.assets.createFolder;
+  let registered,created=0;
+  f.editor.call=(k,name,...args)=>{
+    if(k==='assets:scripts:assetByScript' && name==='ctAnimVariants')return registered;
+    if(k==='scripts:parse'){registered=f.db.get(91);args[0](null);return;}
+    return call(k,name,...args);
+  };
+  f.assets.createFolder=async o=>{
+    if(o.name!=='Scripts')return createFolder(o);
+    expect(o.folder).toBeNull();
+    const folder=f.observer(asset(90,'folder','Scripts',[]));
+    f.db.set(90,folder);return folder;
+  };
+  f.assets.createScript=async ({filename,text,folder,preload})=>{
+    expect([filename,folder.get('id'),preload]).toEqual(['ctAnimVariants.js',90,true]);
+    expect(text).toContain("pc.createScript('ctAnimVariants')");
+    created++;
+    const attributes=controlAttrs;
+    const file=f.observer({...asset(91,'script',filename,[90]),file:{hash:'ok'},data:{scripts:{ctAnimVariants:{attributes}}}});
+    f.db.set(91,file);return file;
+  };
+  f.state.confirmed=false;
+  await expect(f.run()).rejects.toThrow('确认主模型');
+  expect(f.db.has(90)).toBe(false);
+  f.state.confirmed=true;
+  await f.run();
+  expect(await f.api.installDriver(f.state,'ctAnimVariants')).toBe(91);
+  expect(created).toBe(1);
+  expect(f.db.get(22).get('data.entities.saved.components.script.order').at(-1)).toBe('ctAnimVariants');
 });

@@ -29,7 +29,7 @@ test('同一通用曲线只保存一次，覆盖配置和原始资源进入模�
   expect(payload.states.map(x=>x.curve)).toEqual([0,0,-1,-1]);
   expect(payload.states.map(x=>x.mode)).toEqual(['hybrid','hybrid','animation','code']);
   const c=components({...base,modelId:123,params:defaults,lip:true,mouthConfig:cfg},55,'e',()=>({}));
-  expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctMouthDriver']);
+  expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctMouthDriver','ctAnimVariants']);
   expect(c.anim.animationAssets['Base:explain'].asset).toBe(2);
   expect(c.model.asset).toBe(123);
   expect(c.script.scripts.sdsLipSync).toBeUndefined();

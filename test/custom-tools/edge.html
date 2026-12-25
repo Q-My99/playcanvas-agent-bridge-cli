@@ -11,7 +11,7 @@ function entry(id,type,name,path=[],data={}) {
 }
 const folder=entry(1,'folder','傣族园_猫多哩');
 entry(10,'folder','Scripts');
-let driver,blink,explain;
+let driver,blink,explain,variants;
 entry(2,'folder','Animation',[1]);entry(3,'model','"猫多哩"',[1,2]);entry(4,'model','idle',[1]);
 ['idle','walk','run','talk','Introduce to the left'].forEach((key,i)=>entry(i+5,'animation',key,[1,2]));
 const globals={
@@ -23,6 +23,12 @@ const globals={
       return entry(20,'folder',x.name,[1]);
     },
     createScript:async o=>{
+      if(o.filename==='ctAnimVariants.js' && o.text.includes("pc.createScript('ctAnimVariants')")) {
+        const attributes=Object.fromEntries([...o.text.matchAll(/CtAnimVariants\.attributes\.add\('[^']+',(\{.*\})\);/g)].map(m=>{const a=JSON.parse(m[1]);return [a.name,a];}));
+        if(variants)throw Error('不应重复创建动画控制脚本');
+        variants=entry(15,'script',o.filename,[10],{scripts:{ctAnimVariants:{attributes}}});
+        const get=variants.get;variants.get=k=>k==='file.hash'?'test':get(k);return variants;
+      }
       if (o.filename==='ctExplainOnSpeech.js' && o.text.includes("pc.createScript('ctExplainOnSpeech')")) {
         explain=entry(14,'script',o.filename,[10],{scripts:{ctExplainOnSpeech:{attributes:{slotName:{type:'string'},releaseDelay:{type:'number'}}}}});
         const get=explain.get;explain.get=k=>k==='file.hash'?'test':get(k);return explain;
@@ -41,9 +47,12 @@ const globals={
       log.push(x.name);
       const m=structuredClone(x.entity.data.children[0]);
       x.entity.data.template_ent_ids={[m.resource_id]:'copy'};
+      const control=m.components.script.scripts.ctAnimVariants;
+      if(!variants || !control?.enabled || control.attributes.overrideEnabled || control.attributes.autoExplain)
+        throw Error('单动作未挂载，或错误接管事件');
       const cfg=m.components.script.scripts.ctMouthDriver.attributes;
       const profile=JSON.parse(cfg.profileV1);
-      if(cfg.mouthDriveMode!=='hybrid'||profile.curves.length!==1||profile.states[1].mode!=='animation'||
+      if(cfg.mouthDriveMode!=='hybrid'||profile.curves.length!==1||profile.states.find(r=>r.name==='walk').mode!=='animation'||
          m.components.model.asset!==3||m.components.anim.animationAssets['Base:explain'].asset!==8)
          throw Error('混合配置或资源出现偏差');
       x.entity.data.template_id=22;
@@ -70,17 +79,19 @@ for (const id of [3,5,22]) {
   grid.append(dom);
   panel._gridIndex[id]={dom,selected:true};
 }
+const inspectRoot=document.createElement('aside');document.body.append(inspectRoot);
 const editor={api:{globals},call:(key,o,callback)=>{
+  if(key==='layout.attributes')return {dom:inspectRoot};
   if(key==='layout.assets')return panel;
   if(key==='assets:panel:currentFolder')panel.currentFolder=o;
   if(key==='layout.viewport')return {dom:document.querySelector('main')};
   if(key==='layout.toolbar.scene')return {dom:{innerText:'测试场景'}};
   if(key==='drop:target'){drops.set(o.ref,o);return {destroy:()=>drops.delete(o.ref)};}
   if(key==='scripts:parse')return callback(null,{});
-  if(key==='assets:scripts:assetByScript')return o==='ctMouthDriver'?driver:o==='blinkEyes'?blink:o==='ctExplainOnSpeech'?explain:{get:()=>true};
+  if(key==='assets:scripts:assetByScript')return o==='ctAnimVariants'?variants:o==='ctMouthDriver'?driver:o==='blinkEyes'?blink:o==='ctExplainOnSpeech'?explain:{get:()=>true};
   return true;
 }};
-const pc={guid:{create:()=>crypto.randomUUID()}},plugin={onDispose:fn=>plugin.dispose=fn};
+const pc={guid:{create:()=>crypto.randomUUID()}},plugin={callbacks:[],onDispose:fn=>plugin.callbacks.push(fn),dispose:()=>plugin.callbacks.forEach(fn=>fn())};
 const face={morph:{targets:['jawOpen','eyeBlinkLeft','eyeBlinkRight'].map(name=>({name}))}};
 const runtimeApp={assets:{get:id=>id===4?{type:'model',resource:{morphInstances:[],meshInstances:[]}}:id===3?
   {type:'model',resource:{morphInstances:[face],meshInstances:[{node:{name:'head'},morphInstance:face}]}}:
@@ -119,6 +130,8 @@ bundle.onload=async()=>{
     await reveal($('locate'),3,2);
     check(!panel.collapsed && !panel.searchInput.value && panel.dropdownType.value==='all','未清除冲突筛选');
     tab('motion');
+    check($('rows').firstElementChild.textContent.includes('start') && $('rows').children[1].textContent.includes('idle'),'入场未置顶');
+    check($('navRows').querySelector('select').getAttribute('aria-label')==='navigator_start','导航首项不是入场');
     await reveal($('rows').firstElementChild.querySelector('button'),5,2);
     $('status').click();
     check(current()==='person','底部提示没有定位未确认模型');
@@ -127,9 +140,8 @@ bundle.onload=async()=>{
     check(current()==='voice','底部提示没有定位未选工作流');
     check($('basis').textContent.includes('两种均可') && $('generate').disabled,'双重匹配时应先选择流程');
     $('art').click();
-    check($('autoExplain').checked && !$('installExplain').hidden,'缺少语音动作联动选项');
-    $('installExplain').click();await new Promise(done=>setTimeout(done,90));
-    check(explain && $('installExplain').hidden && $('standardPreview').textContent.includes('ctExplainOnSpeech'),'联动脚本未注册');
+    check($('autoExplain').checked && $('standardPreview').textContent.includes('ctAnimVariants'),'自动讲解未接入 ctAnimVariants');
+    check(!variants && !$('installVariants').hidden,'扫描目录时意外写入脚本');
     $('autoExplain').click();
     check(!$('standardPreview').textContent.includes('ctExplainOnSpeech'),'未能关闭自动讲解');
     check(!$('artReview').textContent.includes('需要') && $('legacyRepair').hidden &&
@@ -161,7 +173,13 @@ bundle.onload=async()=>{
     check($('generate').disabled && driver,'未验证宿主却已允许生成');
     $('hostReady').click();
     tab('motion');
-    const override=$('rows').children[1].querySelector('.strategy');
+    $('blend').value='0.14';$('blend').dispatchEvent(new Event('input'));
+    $('allPairs').click();$('allPairs').click();
+    check($('pairs').children.length===12 && $('pairs').querySelector('input').value==='0.14','四段动作需有 12 条过渡');
+    const first=$('pairs').querySelector('input');first.value='0';first.dispatchEvent(new Event('input'));
+    $('blend').value='0.2';$('blend').dispatchEvent(new Event('input'));$('allPairs').click();
+    check($('pairs').children.length===12 && $('pairs').querySelector('input').value==='0' && $('pairs').children[1].querySelector('input').value==='0.2','手动时间或默认时间不正确');
+    const override=$('rows').children[2].querySelector('.strategy');
     override.value='animation';override.dispatchEvent(new Event('change'));
     tab('person');$('name').value='猫多哩_11';$('name').dispatchEvent(new Event('input'));
     check($('generate').disabled,'中文校验失效');
@@ -186,6 +204,9 @@ bundle.onload=async()=>{
     const status=$('status').textContent;
     check(current()==='output','生成结果未切到输出页');
     check(log[1]==='MaoDuoLi11' && status.includes('生成成功'),status);
+    check(variants && !explain,'未自动安装脚本或重复安装讲解脚本');
+    const directions=Object.values(db.get(21).get('data.transitions')).filter(t=>t.from>2 && t.conditions[0]);
+    check(directions.length===12 && directions.filter(t=>t.time===.2).length===11,'生成的状态机方向或时间不一致');
     await reveal($('result'),22,20);
     tab('motion');$('rescan').click();
     await new Promise(done=>setTimeout(done,120));
@@ -209,6 +230,75 @@ bundle.onload=async()=>{
       check(current()==='output','退回冲突列表失败');
       check($('review').hidden && log.length===2,'取消时意外写入');
     }
+    tab('motion');
+    entry(41,'animation','idle_2',[1,2]);entry(42,'animation','idle_1',[1,2]);
+    $('rescan').click();await new Promise(done=>setTimeout(done,100));
+    check($('variantHint').textContent.includes('idle × 3') && $('installVariants').hidden,'未自动开启事件覆盖');
+    check($('rows').children[2].firstChild.textContent==='idle_1','变体排序错误');
+    $('variantMode').value='off';$('variantMode').dispatchEvent(new Event('change'));
+    check($('installVariants').hidden && $('navRules').hidden,'未能关闭事件覆盖');
+    $('variantMode').value='auto';$('variantMode').dispatchEvent(new Event('change'));
+    check(variants && $('installVariants').hidden,'未解析变体脚本');
+    check($('navRules').open && !$('navRules').hidden,'开启事件覆盖未展开详情');
+    const control=key=>document.querySelector('[data-event-option='+key+']');
+    control('receiveAssistant').click();
+    check(control('listenApp').parentElement.hidden,'助手关闭后仍显示来源');
+    control('receiveAssistant').click();control('listenApp').click();
+    check(document.querySelector('.ct-action-filter label').textContent==='start','动作筛选未将入场置顶');
+    control('customEnabled').click();
+    check($('generate').disabled && $('report').textContent.includes('业务事件名'),'缺少业务配置应拦截');
+    control('customEvent').value='guide:wave';control('customEvent').dispatchEvent(new Event('input'));
+    control('customTarget').value='idle_2';control('customTarget').dispatchEvent(new Event('change'));
+    check(!$('report').textContent.includes('业务事件'),'自定义配置无效');
+    $('rows').children[1].querySelector('.ct-add-variant').click();
+    check($('rows').children[4].firstChild.textContent==='idle_3','无法手动添加变体');
+    $('rows').children[4].lastChild.click();
+    $('allPairs').click();$('allPairs').click();
+    check($('pairs').children.length===30,'六个绑定状态应有 30 条过渡');
+    $('clearAuto').click();check(!$('pairs').children.length,'自动过渡未清除');
+    $('addPair').click();check($('pairs').children.length===1,'无法手动添加过渡');
+    // Use isolated controls to exercise edits without touching a connected project.
+    const scriptPanel=document.createElement('div'),fields={},watch=new Map();
+    scriptPanel.className='script-component-inspector-script';
+    const paths='components.script.scripts.ctAnimVariants.attributes.';
+    const model={graph:550,bindings:{'Base:start':{asset:12},'Base:idle':{asset:13},'Base:wave':{asset:14}},
+      get:k=>k.endsWith('stateGraphAsset')?model.graph:model.bindings,
+      on:(k,cb)=>{watch.set(k,cb);return {unbind:()=>watch.delete(k)};}};
+    entry(550,'animstategraph','Test Graph',[],{states:[{name:'idle'},{name:'start'}],layers:[{name:'Base',states:[0,1]}]});
+    entry(551,'animstategraph','Other Graph',[],{states:[{name:'wave'}],layers:[{name:'Base',states:[0]}]});
+    for(const key of ['overrideEnabled','receiveStart','targetStart','targetWait','receiveAssistant','assistantActions','customEnabled','autoExplain']){
+      const row=document.createElement('div'),dom=document.createElement('input');
+      row.append(dom);scriptPanel.append(row);
+      fields[paths+key]={parent:{dom:row},dom,value:key==='targetWait'?'idle':''};
+    }
+    scriptPanel.ui={_scriptName:'ctAnimVariants',_entities:[model],_attributesInspector:{getField:key=>fields[key]}};
+    inspectRoot.append(scriptPanel);
+    await new Promise(done=>setTimeout(done,10));
+    const wait=scriptPanel.querySelector('[data-target=targetWait]'),filter=scriptPanel.querySelector('[data-target=assistantActions]');
+    check(scriptPanel.querySelectorAll('.custom-tools-anim-section').length===5,'分区缺失');
+    const help=scriptPanel.querySelector('[aria-label="助手指令说明"]'),bar=help.parentNode;
+    const guide=bar.querySelector('.custom-tools-anim-guide');
+    check(guide.hidden && bar.querySelector('span').textContent.includes('按动作名'),'缺少收起的助手说明或摘要');
+    help.click();
+    check(!guide.hidden && guide.querySelectorAll('code.custom-tools-anim-example').length===3 && guide.textContent.includes('同帧'),'助手说明缺少来源或优先级');
+    bar.querySelector('.custom-tools-anim-section').click();check(guide.hidden,'收起分区未隐藏说明');
+    bar.querySelector('.custom-tools-anim-section').click();
+    const settings=$('navRules').querySelector('[aria-label="助手指令说明"]');
+    settings.click();
+    check($('eventSources').previousElementSibling.textContent===guide.textContent,'配置工具与 Inspector 说明不同步');
+    settings.click();
+    check(wait.value==='idle' && wait.options[0].value==='start','目标初值或顺序错误');
+    wait.value='start';wait.dispatchEvent(new Event('change'));
+    check(fields[paths+'targetWait'].value==='start','目标未写回原控件');
+    filter.querySelector('input').click();
+    check(fields[paths+'assistantActions'].value==='start','助手动作筛选未写回');
+    model.graph=551;watch.get('*:set')('components.anim.stateGraphAsset');
+    await new Promise(done=>setTimeout(done,10));
+    check(wait.options[0].value==='wave' && wait.value==='start' && wait.selectedOptions[0].disabled,'换图后未正确保留旧目标');
+    scriptPanel.remove();
+    await new Promise(done=>setTimeout(done,10));
+    check(!watch.size&&!scriptPanel.querySelector('.custom-tools-anim-choice'),'Inspector 销毁残留');
+
     plugin.dispose();
     check(!drops.size && !document.querySelector('.custom-tools-host'),'卸载残留');
     await send({ok:true,engine:navigator.userAgent,layout,status,log,remainingDrops:drops.size});

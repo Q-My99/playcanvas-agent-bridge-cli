@@ -99,7 +99,7 @@ export const view = `
             <div data-ui="speechOptions" class="ct-stack" hidden>
               <label class="ct-switch">播放语音时自动讲解<input type="checkbox" data-ui="autoExplain"></label>
               <div class="muted" data-ui="explainHint"></div>
-              <button data-ui="installExplain" class="ct-soft">安装 / 解析讲解联动</button>
+              <div class="ct-events" data-ui="speechFields" hidden></div>
             </div>
           </div>
           <div data-ui="voiceModes" class="ct-group">
@@ -139,12 +139,46 @@ export const view = `
         <details><summary>${icon('graph')}组件和脚本顺序</summary><div class="report" data-ui="standardPreview"></div><p class="muted" data-ui="audioHint"></p></details>
       </section>
       ${pane('motion','动画映射','<button class="ct-link" data-ui="rescan">'+icon('refresh')+'重新识别</button>')}
+        <div class="ct-group ct-variant-box">
+          <div class="ct-variant-options">
+            <label>事件覆盖<select data-ui="variantMode" title="自动只接管有变体的组。开启可逐项调整，关闭后由助手接收原指令。"><option value="auto">自动</option><option value="on">开启</option><option value="off">关闭</option></select></label>
+            <label>动作选择<select data-ui="variantOrder" title="每次收到指令切换一段。顺序轮换按组内次序，随机模式避开连续重复。"><option value="sequence">顺序轮换</option><option value="random">随机不连播</option></select></label>
+            <label>默认过渡（秒）<input data-ui="blend" title="状态切换时的混合秒数。0 直接切换，蓝色的自动过渡同步更新。" type="number" min="0" step="any" value="0"></label>
+          </div>
+          <div class="ct-variant-status"><span data-ui="variantHint" class="muted grow"></span><button class="ct-soft" data-ui="installVariants" hidden>提前安装</button></div>
+          <details><summary>按方向设置过渡</summary>
+            <div class="ct-variant-status"><b>指定方向 · 秒</b><button data-ui="allPairs" class="ct-soft">一键生成全部过渡</button></div>
+            <p class="muted">已绑定的动作两两生成双向过渡，跳过跟随项。蓝色秒数跟随默认过渡，手动设置的时间保留。</p>
+            <div data-ui="pairs"></div>
+            <div class="ct-variant-status"><button data-ui="addPair" class="ct-link">＋ 添加过渡</button>
+              <span class="muted grow" data-ui="pairCount"></span><button data-ui="clearAuto" class="ct-link" hidden>清除自动项</button></div>
+            <p class="muted">切入下列动作时的过渡秒数。留空继承默认值，0 为直接切换。</p>
+            <div data-ui="blendRows" class="ct-blends"></div>
+          </details>
+          <details data-ui="navRules" hidden>
+            <summary>事件接收与动作覆盖</summary>
+            <p class="muted">导航动作按状态切换，助手指令按动作名播放。点各区「说明」查看来源、优先级和调用示例。</p>
+            <section class="ct-event-section">
+              <h3>导航动作</h3>
+              <p class="muted">同帧的导航事件和配套指令只选一次动作。接管时下一帧播放目标，关闭时沿用原动作。</p>
+              <div data-ui="navRows" class="ct-nav-rows"></div>
+            </section>
+            <section class="ct-event-section">
+              <h3>助手指令</h3>
+              <div class="ct-events" data-ui="eventSources"></div>
+            </section>
+            <section class="ct-event-section">
+              <h3>自定义事件</h3>
+              <div class="ct-events" data-ui="customFields"></div>
+            </section>
+          </details>
+        </div>
         <div class="ct-motion" data-ui="motionTable">
           <div class="row head"><span>状态</span><span>动画资源</span><span>循环</span><span>识别结果</span><span>口型策略</span><span>定位</span></div>
           <div data-ui="rows"></div>
         </div>
         <div class="ct-between"><button data-ui="add" class="ct-soft">${icon('plus')}添加动画</button><span class="muted ell" data-ui="unused"></span></div>
-        <p class="muted">可从 Assets 拖入动画替换。点击定位图标可打开资源目录。</p>
+        <p class="muted">点状态右侧的 ＋ 添加同组变体。可从 Assets 拖入动画替换，定位图标可打开资源目录。</p>
       </section>
       ${pane('output','生成设置')}
         <div class="ct-group ct-paths">

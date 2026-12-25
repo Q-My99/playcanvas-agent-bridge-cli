@@ -6,7 +6,7 @@ export const workflows={voice:'A 语音驱动',art:'B 美术动画'};
 const mouthNode=/jaw|mouth|lips?|嘴|口型/i;
 const facial=/mouth|face|viseme|lipframe|嘴|表情|口型|脸/i;
 const otherScripts=(e)=>Object.keys(e.components?.script?.scripts||{}).filter(n=>
-  !['sdsAudioPlayer','sdsAssistant','sdsLipSync','ctMouthDriver','blinkEyes','ctExplainOnSpeech'].includes(n));
+  !['sdsAudioPlayer','sdsAssistant','sdsLipSync','ctMouthDriver','blinkEyes','ctExplainOnSpeech','ctAnimVariants'].includes(n));
 
 export function canExplain(s) {
   const talk=s.rows?.find(r=>r.key==='explain'),idle=s.rows?.find(r=>r.key==='idle');

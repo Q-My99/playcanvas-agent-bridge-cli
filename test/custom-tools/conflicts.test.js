@@ -1,3 +1,5 @@
+import source from '../../plugins/custom-tools/runtime/ctAnimVariants.js' with {type:'text'};
+const controlAttrs=Object.fromEntries([...source.matchAll(/CtAnimVariants\.attributes\.add\('[^']+',(\{.*\})\);/g)].map(m=>{const a=JSON.parse(m[1]);return [a.name,a];}));
 import {test,expect} from 'bun:test';
 import {bridge} from '../../plugins/custom-tools/src/bridge.js';
 import {chooseWorkflow} from '../../plugins/custom-tools/src/workflow.js';
@@ -56,7 +58,7 @@ function setup(){
   const other={entities:{}};
   const editor={api:{globals:g},call(k,...args){
     if(k==='permissions:write')return true;
-    if(k==='assets:scripts:assetByScript')return {get:()=>true};
+    if(k==='assets:scripts:assetByScript')return {get:key=>key==='id'?92:args[0]==='ctAnimVariants'?controlAttrs:true};
     if(k==='scenes:list')args[0]([{id:10},{id:20,name:'其他场景'}]);
     if(k==='scenes:get')args[1](null,other);
     if(k==='assets:rename'){log.push('rename');args[0].set('name',args[1]);args[2]();}
@@ -65,7 +67,7 @@ function setup(){
   const api=bridge(editor,{guid:{create:()=>crypto.randomUUID()}},runtime,{project:{id:145437},scene:{id:10}});
   const s={name:'MaoDuoLi',role:'新角色',context:api.context(),catalog:api.scan(1),reviewed:true,choices:{},rows,params:{...defaults,walkSpeed:6},
     lip:true,modelId:3,confirmed:true,select:true,shapes:{groups:[['jawOpen']],names:['jawOpen']}};
-  s.rows[1].loop=false;
+  s.rows.find(r=>r.key==='walk').loop=false;
   function choose(tAction,gAction=tAction) {
     for(const a of check(s).conflicts) {
       const action=a.type==='template'?tAction:gAction;
@@ -91,7 +93,7 @@ test('切换新模式需通过驱动和宿主检查，更新后仅保留一个�
     {type:'animation',resource:{duration:1,curves:[]}};
   await f.run();
   const tpl=f.template.get('data.entities.m.components.script');
-  expect(tpl.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctMouthDriver']);
+  expect(tpl.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctMouthDriver','ctAnimVariants']);
   expect(tpl.scripts.ctMouthDriver.attributes.mouthDriveMode).toBe('hybrid');
   for(const id of ['aModel','bModel']){
     expect(f.tree.get(id).get('components.script.scripts.sdsLipSync')).toBeUndefined();
@@ -134,7 +136,7 @@ test('贴图脸另存保留原模板中材质覆盖、播放脚本和子节点�
   const result=await f.run(),out=f.db.get(result.id).get('data.entities');
   expect(f.template.get('data')).toEqual(prior);
   expect(out.m.components.model.mapping).toEqual({0:91});
-  expect(out.m.components.script.order).toEqual(['sdsAudioPlayer','sdsAssistant','faceAtlas']);
+  expect(out.m.components.script.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctAnimVariants','faceAtlas']);
   expect(out.m.components.script.scripts.faceAtlas.attributes).toEqual({fps:8,texture:93});
   expect(out.m.components.sound).toBeUndefined();
   expect(out.face.name).toBe('Face');
@@ -219,4 +221,24 @@ test('失败时还原已修改的状态机和旧名称',async()=>{
   await expect(f.run()).rejects.toThrow('上传失败');
   expect(f.template.get('name')).toBe('MaoDuoLi');
   expect(f.graphAsset.get('data.states.5.loop')).toBe(true);
+});
+test('更新已有模板与关联实例，保留变体脚本并切换事件覆盖，定向过渡回读一致',async()=>{
+  const f=setup();
+  f.add(41,'animation','idle_1',[1,2]);
+  f.s.catalog=f.api.scan(1);f.s.rows=mapping(f.s.catalog.clips);
+  f.s.pairs=[{from:'idle',to:'run',time:0.3}];
+  f.s.repair=false;
+  f.choose('overwrite');
+  await f.run();
+  const parts=()=>[f.template.get('data.entities.m.components'),...['a','b'].map(id=>f.tree.get(id+'Model').get('components'))];
+  for(const c of parts()){
+    expect(c.anim.animationAssets['Base:idle_1'].asset).toBe(41);
+    expect(JSON.parse(c.script.scripts.ctAnimVariants.attributes.rulesV1).groups.idle).toEqual(['idle','idle_1']);
+  }
+  expect(Object.values(f.graphAsset.get('data.transitions')).filter(t=>t.time===0.3)).toHaveLength(2);
+  f.s.variantMode='off';f.s.catalog=f.api.scan(1);f.choose('overwrite');await f.run();
+  for(const c of parts()){
+    expect(c.script.scripts.ctAnimVariants.attributes.overrideEnabled).toBe(false);
+    expect(c.script.order.filter(n=>n==='ctAnimVariants')).toHaveLength(1);
+  }
 });

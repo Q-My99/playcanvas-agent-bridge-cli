@@ -35,7 +35,7 @@ test('标品按嘴部和双眼分别决定脚本，无表情时保留音频兜�
     [['eyeBlinkLeft','eyeBlinkRight'],['blinkEyes']],[[],[]],[['skirt','eyeBlinkLeft'],[]]]) {
     const s=sample(names),c=build(s);
     expect(check(s).errors).toEqual([]);
-    expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant',...extra]);
+    expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant',...extra,'ctAnimVariants']);
     expect(!!c.sound).toBe(extra.includes('sdsLipSync'));
     expect(c.script.order).toEqual(facePolicy(s).order);
     if(c.sound)expect(c.sound.positional).toBe(false);
