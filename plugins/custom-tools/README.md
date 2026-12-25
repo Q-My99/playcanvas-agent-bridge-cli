@@ -1,4 +1,4 @@
-# Custom Tools 1.7.0
+# Custom Tools 1.8.0
 
 PlayCanvas Agent Bridge 的独立页面插件。工具跟随当前 PlayCanvas 场景编辑器标签页，使用该页工程、分支、场景和资源。其他工程也可使用，须具备所选工作流需要的脚本和编辑权限。窗口顶部显示工程名、工程 ID、场景名和场景 ID。
 
