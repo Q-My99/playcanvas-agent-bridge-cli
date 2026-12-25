@@ -204,5 +204,6 @@ export async function buildTestScene(editor,pc,api,report,alive) {
   target();
   await saved();
   g.selection.set([instance||host],{history:false});
-  return {id:scene.id,name:role?.name,instance:instance&&idOf(instance)};
+  const hasRole=!!instance||entities.list().some(e=>roleModel(e.get('components')));
+  return {id:scene.id,name:role?.name,instance:instance&&idOf(instance),hasRole};
 }

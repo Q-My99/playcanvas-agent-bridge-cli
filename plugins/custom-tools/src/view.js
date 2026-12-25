@@ -15,6 +15,7 @@ const paths={
   sliders:'<path d="M3 6h4m5 0h9M3 17h10m5 0h3"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
   art:'<path d="M18 3a2.1 2.1 0 0 1 3 3l-9.5 10-3.5-3.5zM8 13c-5 0-2 5-6 7 7 2 10-1 9.3-4.2"/>',
   check:'<path d="m4 12 5 5L20 6"/>',
+  warning:'<path d="M12 5v9m0 4v1"/>',
 };
 export const icon=name=>`<svg class="ct-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
 const folderArt=`<svg class="ct-folder" viewBox="0 0 108 88" aria-hidden="true">
@@ -40,7 +41,14 @@ export const view = `
     <button class="menu" data-ui="open">标品数字人自动化配置</button>
     <button class="menu" data-ui="testScene" title="打开 TestScene，带入选中的数字人；未选择时可稍后拖入 Template">构建测试场景</button>
   </div>
-  <div class="ct-build-notice" data-ui="buildNotice" role="status" hidden><span data-ui="buildMessage"></span><button data-ui="dismissBuild" aria-label="关闭提示">×</button></div>
+</div>
+<div class="ct-build-notice" data-ui="buildNotice" hidden>
+  <span class="ct-build-mark" data-ui="buildMark" aria-hidden="true"></span>
+  <div class="ct-build-copy" role="status" aria-atomic="true">
+    <div class="ct-build-heading"><strong data-ui="buildTitle"></strong><span data-ui="buildId" hidden></span></div>
+    <div data-ui="buildMessage"></div>
+  </div>
+  <button type="button" data-ui="dismissBuild" aria-label="关闭提示" title="关闭提示">${icon('close')}</button>
 </div>
 <section class="panel" role="dialog" aria-label="标品数字人自动化配置" hidden data-ui="panel" data-stage="empty">
   <header data-ui="handle">

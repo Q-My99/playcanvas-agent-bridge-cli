@@ -403,7 +403,31 @@
 .custom-tools-host .entry .ct-menu{display:grid;border-radius:6px;overflow:hidden;box-shadow:0 6px 18px #0005}
 .custom-tools-host .entry .ct-menu button{box-shadow:none;border-bottom:1px solid #ffffff12;text-align:left}
 .custom-tools-host .entry .ct-menu button:hover{background:#405155}
-.custom-tools-host .ct-build-notice{display:flex;align-items:center;gap:12px;max-width:min(395px,70vw);position:absolute;left:0;top:45px;padding:10px 14px;background:#213d40;color:#ccfff6;border:1px solid #4bb8a180;border-radius:9px;box-shadow:0 8px 26px #0004;overflow-wrap:anywhere}
-.custom-tools-host .ct-build-notice.ct-build-error{background:#532f31;border-color:#d26d68;color:#ffdedb}
-.custom-tools-host .ct-menu:not([hidden])+.ct-build-notice{display:none}
-.custom-tools-host .entry .ct-build-notice button{border:none;box-shadow:none;background:none;font-size:18px;padding:0}
+/* Size to the viewport, independently of the narrow Custom toolbar button. */
+.custom-tools-host .ct-build-notice{
+  --accent:#63dfba;--mark:#1c413a;
+  position:absolute;top:82px;left:8px;width:min(336px,calc(100% - 16px));pointer-events:auto;
+  display:grid;grid-template-columns:24px minmax(0,1fr) 24px;align-items:start;gap:10px;
+  background:#242c31;border:1px solid #ffffff1f;border-radius:10px;padding:12px 10px 13px 14px;
+  box-shadow:0 6px 20px #0004,0 2px 5px #0002;white-space:normal;text-align:left
+}
+.custom-tools-host .entry:has(.ct-menu:not([hidden]))+.ct-build-notice{display:none}
+.custom-tools-host .ct-build-notice[data-state=error]{--accent:#ffaaa4;--mark:#522f34}
+.custom-tools-host .ct-build-notice[data-state=busy]{--accent:#92caff;--mark:#233f58}
+.custom-tools-host .ct-build-mark,.custom-tools-host .ct-build-notice button{
+  width:24px;height:24px;display:grid;place-items:center;border-radius:50%;background:var(--mark);color:var(--accent)
+}
+.custom-tools-host .ct-build-notice .ct-icon{display:block;width:16px;height:16px}
+.custom-tools-host .ct-build-mark .ct-icon{stroke-width:2.6}
+.custom-tools-host .ct-build-heading{display:flex;align-items:center;flex-wrap:wrap;gap:3px 9px;min-height:24px}
+.custom-tools-host .ct-build-heading strong{font-size:14px;font-weight:600;line-height:20px;color:#f4f7f9}
+.custom-tools-host [data-ui=buildId]{font:11px/17px Consolas,monospace;color:#a4b2bb;white-space:nowrap}
+.custom-tools-host .ct-build-copy{min-width:0;overflow-wrap:break-word;word-break:normal}
+.custom-tools-host [data-ui=buildMessage]{font-size:12px;line-height:19px;margin-top:3px;color:#c1cdd4;user-select:text;max-height:144px;overflow:auto;scrollbar-width:thin}
+.custom-tools-host .ct-build-notice button{color:#a6b4bc;border:0;border-radius:5px;cursor:pointer;padding:0;background:transparent}
+.custom-tools-host .ct-build-notice button:hover{color:white;background:#ffffff14}
+.custom-tools-host .ct-build-notice button:focus-visible{outline:2px solid var(--accent)}
+@media(prefers-reduced-motion:no-preference){
+  .custom-tools-host .ct-build-notice[data-state=busy] .ct-icon{animation:ct-build-spin 1.2s linear infinite}
+  @keyframes ct-build-spin{to{transform:rotate(360deg)}}
+}

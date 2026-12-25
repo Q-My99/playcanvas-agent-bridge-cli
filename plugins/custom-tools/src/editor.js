@@ -201,6 +201,7 @@ function mount() {
   }
   function open() {
     menu(false);
+    dismissBuild();
     if (!el.panel.hidden) { el.chosen.focus(); return; }
     showScene();
     el.panel.dataset.stage='empty';
@@ -232,20 +233,48 @@ function mount() {
   });
   el.open.hidden=true;
   el.toggle.onclick=()=>menu(el.open.hidden);
-  el.dismissBuild.onclick=()=>{el.buildNotice.hidden=true;};
+  let noticeTimer;
+  function dismissBuild(){
+    clearTimeout(noticeTimer);
+    el.buildNotice.hidden=true;
+  }
+  function scheduleDismiss(){
+    clearTimeout(noticeTimer);
+    if(el.buildNotice.dataset.state==='ready'&&!el.buildNotice.matches(':hover,:focus-within'))
+      noticeTimer=setTimeout(dismissBuild,7000);
+  }
+  function showBuild(state,title,text,id){
+    if(disposed)return;
+    el.buildNotice.dataset.state=state;
+    el.buildMark.innerHTML=icon(({busy:'refresh',ready:'check',error:'warning'})[state]);
+    el.buildTitle.textContent=title;
+    el.buildId.hidden=id==null;
+    el.buildId.textContent=id==null?'':'#'+id;
+    el.buildMessage.textContent=text;
+    el.buildNotice.hidden=false;
+    scheduleDismiss();
+  }
+  el.buildNotice.onpointerenter=()=>clearTimeout(noticeTimer);
+  el.buildNotice.addEventListener('focusin',()=>clearTimeout(noticeTimer));
+  el.buildNotice.onpointerleave=scheduleDismiss;
+  el.buildNotice.addEventListener('focusout',scheduleDismiss);
+  el.dismissBuild.onclick=dismissBuild;
   el.testScene.onclick=async()=>{
     if(disposed||busy||el.testScene.disabled)return;
     if(!el.panel.hidden){menu(false);status('请先关闭配置窗口，保留需要的设置后再构建测试场景','warn');return;}
     menu(false);
-    const message=(text,error=false)=>{
-      el.buildNotice.hidden=false;el.buildNotice.classList.toggle('ct-build-error',error);
-      el.buildMessage.textContent=text;
+    let first=true;
+    const message=text=>{
+      if(first||!el.buildNotice.hidden)showBuild('busy','正在构建测试场景',text);
+      first=false;
     };
     el.testScene.disabled=el.open.disabled=true;
     try {
       const built=await buildTestScene(editor,pc,api,message,()=>!disposed);
-      message('TestScene #'+built.id+' 已就绪。'+(built.name?'已带入 '+built.name+'，点击 Launch 开始测试。':'将数字人 Template 拖入 TinyAppRoot，再点击 Launch。'));
-    } catch(e){message(e?.message||'构建未完成，请检查当前场景。',true);}
+      const hint=built.hasRole?(built.name?'已载入 '+built.name+'。':'')+'点击右上角 Launch 开始测试。':
+        '将数字人模板拖到 TinyAppRoot 下，再点击 Launch。';
+      showBuild('ready','TestScene 已就绪',hint,built.id);
+    } catch(e){showBuild('error','测试场景构建失败',e?.message||'请检查当前场景后重试。');}
     finally{el.testScene.disabled=el.open.disabled=false;}
   };
   el.open.onclick=()=>attempt(open);
@@ -277,6 +306,7 @@ function mount() {
     close();
   });
   plugin.onDispose(()=>{
+    dismissBuild();
     clearMark();navigation?.abort();
     trackCheck?.abort();
     unload?.unbind?.();

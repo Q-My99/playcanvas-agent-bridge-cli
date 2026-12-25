@@ -135,6 +135,15 @@ bundle.onload=async()=>{
       document.querySelector('[data-tab="'+id+'"]').click();
       check(current()===id && document.querySelectorAll('[data-pane]:not([hidden])').length===1,'分区切换异常 '+id);
     };
+    globals.selection.set([folder,db.get(3)]);
+    $('toggle').click();await $('testScene').onclick();
+    const notice=$('buildNotice'),viewport=document.querySelector('main');
+    check(notice.dataset.state==='error' && notice.offsetWidth>280 && notice.offsetHeight<120,'测试通知被工具栏按钮挤窄');
+    viewport.style.width='246px';
+    check(notice.offsetWidth>210 && notice.getBoundingClientRect().right<=viewport.getBoundingClientRect().right,'测试通知超出视口');
+    viewport.style.width='';
+    $('dismissBuild').click();check(notice.hidden,'测试通知无法关闭');
+    globals.selection.set([folder]);
     $('toggle').click();$('open').click();
     check($('panel').dataset.stage==='empty' && $('chosen').getClientRects().length,'空白拖入页未显示');
     $('projectCheck').click();

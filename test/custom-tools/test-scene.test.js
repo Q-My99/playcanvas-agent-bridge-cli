@@ -69,7 +69,7 @@ test('Launch 脚本包含测试 UI 与离线样音，无需插件或外部地址
 });
 test('未选角色时建空场景，复用默认灯光和相机；重复构建不增加节点',async()=>{
   const f=fixture();
-  expect((await f.build()).id).toBe(2);
+  expect(await f.build()).toMatchObject({id:2,hasRole:false});
   expect(f.scenes.map(s=>s.name)).toEqual(['Business','TestScene']);
   const first=f.nodes.size;await f.build();expect(f.nodes.size).toBe(first);
   expect(f.entities.list().filter(e=>e.get('components.camera'))).toHaveLength(1);
@@ -79,9 +79,12 @@ test('未选角色时建空场景，复用默认灯光和相机；重复构建�
 test('选中模板时等待父节点保存，置于 TinyAppRoot，重复构建复用',async()=>{
   const f=fixture();f.selection.set([f.assets.get(8)]);
   const result=await f.build(),actor=f.entities.get(result.instance);
+  expect(result.hasRole).toBe(true);
   expect(f.entities.get(actor.get('parent')).get('name')).toBe('TinyAppRoot');
   expect((await f.build()).instance).toBe(result.instance);
   expect(f.log.filter(s=>s==='instantiate')).toHaveLength(1);
+  f.selection.set([]);
+  expect((await f.build()).hasRole).toBe(true);
 });
 test('选中实例子节点时只复制角色设置并重映射自身引用',async()=>{
   const f=fixture();
