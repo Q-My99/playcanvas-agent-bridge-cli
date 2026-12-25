@@ -6,7 +6,7 @@ import test from "node:test";
 import { PluginHost } from "../dist/plugins/host.js";
 import { PluginStore, parsePluginSource } from "../dist/plugins/store.js";
 
-test("custom-tools installs from the bundled catalog without network access and runs only in Editor", async (t) => {
+test("custom-tools installs offline, pairs Launch with its Editor, and removes both page scripts on disable", async (t) => {
   const tmp = join(process.cwd(), "tmp");
   await mkdir(tmp, { recursive: true });
   const root = await mkdtemp(join(tmp, "custom-tools-store-"));
@@ -17,6 +17,7 @@ test("custom-tools installs from the bundled catalog without network access and 
   });
   const targets = ["editor", "launch"].map((kind, i) => ({
     kind, id: `tab:${i}`, clientId: `test-${i}`, connected: true, ready: true,
+    url: `https://${kind}.example.org/`, projectId: "12", sceneId: "34", branchId: "main",
   }));
   const pages = new Map();
   const host = new PluginHost({
@@ -24,8 +25,14 @@ test("custom-tools installs from the bundled catalog without network access and 
     workspace: { rootDir: root },
     listTargets: () => targets,
     log: () => {},
-    requestTarget: async (id, method, { plugins }) => {
+    requestTarget: async (id, method, params) => {
+      if (method === "plugin:custom-tools:writeFace") {
+        assert.equal(id, "tab:0");
+        assert.deepEqual(params, { projectId: "12", sceneId: "34", branchId: "main", request: { model: "test" } });
+        return { ok: true, data: { saved: true } };
+      }
       assert.equal(method, "bridge:syncPlugins");
+      const { plugins } = params;
       pages.set(id, plugins);
       return { ok: true, data: { plugins: plugins.map((p) => ({ id: p.id, ok: true })) } };
     },
@@ -40,15 +47,22 @@ test("custom-tools installs from the bundled catalog without network access and 
   assert.equal(info.state, "active");
   assert.equal(info.source.type, "official");
   assert.equal(info.version, entry.version);
-  assert.deepEqual(info.runtimes, { editor: true, launch: false, node: false });
+  assert.deepEqual(info.runtimes, { editor: true, launch: true, node: true });
   assert.equal(existsSync(join(info.path, "node_modules")), false);
   const code = await readFile(join(info.path, "page/editor.js"), "utf8");
   assert.deepEqual(pages.get("tab:0"), [{ id: info.id, version: info.version, code }]);
-  assert.deepEqual(pages.get("tab:1"), []);
+  const launch = await readFile(join(info.path, "page/launch.js"), "utf8");
+  assert.deepEqual(pages.get("tab:1"), [{ id: info.id, version: info.version, code: launch }]);
+  assert.match(launch, /custom-tools-human-test/);
+  assert.deepEqual(await host.callAction(info.id, "applyFace", { model: "test" }, targets[1]), { saved: true });
+  await assert.rejects(host.callAction(info.id, "applyFace", {}, targets[0]), /Launch/);
+  await assert.rejects(host.callAction(info.id, "applyFace", {}, { ...targets[1], branchId: "other" }), /TestScene/);
   assert.match(code, /custom-tools-host/);
-  for (const script of ["ctMouthDriver", "ctExplainOnSpeech", "ctAnimVariants", "blinkEyes"]) {
+  for (const script of ["ctMouthDriver", "ctExplainOnSpeech", "ctAnimVariants", "blinkEyes", "ctHumanTest"]) {
     assert.ok(code.includes(`pc.createScript('${script}')`), `missing embedded script ${script}`);
   }
   await host.setEnabled(info.id, false);
   assert.deepEqual(pages.get("tab:0"), []);
+  assert.deepEqual(pages.get("tab:1"), []);
+  await assert.rejects(host.callAction(info.id, "applyFace", {}, targets[1]), /disabled/);
 });

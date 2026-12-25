@@ -272,6 +272,8 @@ Open **Custom → 标品数字人自动化配置** in the scene viewport. Drop a
 Assets to inspect the model, animations and facial tracks. Generation uses the current project,
 branch and scene. The project must provide the Tiny Runtime scripts for the chosen workflow.
 Every generated character includes ctAnimVariants. Select one Model to see collapsible settings and targets from its Base graph, starting with the intro state. Enable event overrides in the Model inspector to select individual navigation events, filter assistant commands, or bind a custom event. Open section help to compare navigation overrides with direct assistant commands and see examples. The animation panel can create transitions in both directions between all assigned clips using the default blend time.
+The optional standard BlinkEyes helper uses the host Tween runtime and the first morph instance. Open the dependency panel to compare duplicate script registrations, review scene and template references, or import a trusted team runtime. Generation installs missing bundled helpers. Changes to existing scripts require a separate review.
+Choose **Custom → 构建测试场景** to open a reusable TestScene. Select a character first or drag templates under TinyAppRoot, then use Launch to test navigation, animation blends, speech and facial morphs. Choose a project recording, a CORS-enabled audio URL or a temporary local file. Face controls preview changes live. **应用到测试角色** writes changed parameters to the selected test instance through the matching Editor on the same branch. It leaves the template unchanged.
 See the [plugin guide](plugins/custom-tools/README.md) for prerequisites and build instructions.
 
 ### Local Editor frontend

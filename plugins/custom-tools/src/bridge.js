@@ -1,11 +1,9 @@
 import { TEMPLATE_DIR, catalog, check, components, graph, graphName, resolveRows, validName, inspectModel, facePolicy, modelRotation } from './core.js';
-import {eventDefaults,navSuffix,NAV} from './variants.js';
+import {scriptService} from './script-service.js';
+import {neededIssues,sources} from './script-index.js';
+import {verifyModel} from './verify.js';
 import {inspectClips,prepareClips,loadTrack} from './clips.js';
 import {DRIVER,advanced,analyzeClips,mouthConfig} from './mouth.js';
-import driverSource from '../runtime/ctMouthDriver.js' with {type:'text'};
-import blinkSource from '../runtime/BlinkEyes.js' with {type:'text'};
-import explainSource from '../runtime/ctExplainOnSpeech.js' with {type:'text'};
-import variantSource from '../runtime/ctAnimVariants.js' with {type:'text'};
 import {fingerprint} from './conflicts.js';
 import {validateChoices,updateExisting} from './update.js';
 import {inspectWorkflow,workflowErrors} from './workflow.js';
@@ -99,73 +97,21 @@ export function bridge(editor, pc, runtime, config) {
     signal.addEventListener('abort',cancel,{once:true});
     reveal();
   }
-  function driverStatus(name=DRIVER) {
-    const file=editor.call('assets:scripts:assetByScript',name);
-    const attrs=file?.get?.('data.scripts.'+name+'.attributes');
-    const ready=name==='ctAnimVariants'?attrs?.rulesV1?.type==='string' && attrs?.overrideEnabled?.type==='boolean' &&
-      attrs?.randomize?.type==='boolean' && attrs?.autoExplain?.type==='boolean' &&
-      Object.entries(eventDefaults).every(([key,value])=>attrs[key]?.type===typeof value) &&
-      Object.keys(NAV).every(k=>attrs['receive'+navSuffix(k)]?.type==='boolean' && attrs['target'+navSuffix(k)]?.type==='string'):
-      name==='ctExplainOnSpeech'?attrs?.slotName?.type==='string' && attrs?.releaseDelay?.type==='number':
-      name==='blinkEyes'?attrs?.leftEyeMorphName?.type==='string' && attrs?.rightEyeMorphName?.type==='string':
-      attrs?.mouthDriveMode?.type==='string' && attrs?.profileV1?.type==='string';
-    return {ready,id:file?.get?.('id')};
-  }
+  const dependencies=scriptService(editor,destination);
+  const driverStatus=(name=DRIVER)=>dependencies.status(name);
   async function installDriver(s,name=DRIVER) {
-    if (![DRIVER,'blinkEyes','ctExplainOnSpeech','ctAnimVariants'].includes(name)) throw Error('未知脚本');
-    const assertEditor=()=>{
-      if(!same(s) || !editor.call('permissions:write'))throw Error('请确认场景与编辑权限');
-    };
-    assertEditor();
-    if (driverStatus(name).ready) return driverStatus(name).id;
-    const filename=name==='blinkEyes'?'BlinkEyes.js':name+'.js';
-    const existing=assets.list().filter(a=>a.get('type')==='script' &&
-      (a.get('file.filename')?.toLowerCase()===filename.toLowerCase() || a.get('name')?.toLowerCase()===filename.toLowerCase() || a.get('data.scripts.'+name)));
-    if(existing.length>1)throw Error('检测到多个同名驱动脚本，请先检查 Scripts');
-    if(!existing.length && !assets.createScript)throw Error('当前编辑器无法创建驱动脚本');
-    let folder=assets.list().find(a=>a.get('type')==='folder' && a.get('name')==='Scripts' && !a.get('path')?.length);
-    if(!existing.length && !folder) {
-      if(name!=='ctAnimVariants'||!assets.createFolder)throw Error('缺少工程根目录下的 Scripts 文件夹');
-      folder=await assets.createFolder({name:'Scripts',folder:null});
-      assertEditor();
-      if(folder?.get('name')!=='Scripts'||folder.get('path')?.length)throw Error('请核对 Assets 根目录的 Scripts 文件夹');
-    }
-    const text=name==='ctAnimVariants'?variantSource:name==='ctExplainOnSpeech'?explainSource:name==='blinkEyes'?blinkSource:driverSource;
-    const file=existing[0] || await assets.createScript({filename,text,folder,preload:true});
-    assertEditor();
-    await waitFor(()=>!!file?.get('file.hash'),'驱动脚本同步');
-    assertEditor();
-    if(driverStatus(name).ready)return driverStatus(name).id;
-    await new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>reject(Error('驱动解析超时，请稍后重试')),15000);
-      editor.call('scripts:parse',file.observer,(err)=>{
-        clearTimeout(timer);
-        if(err)reject(Error(String(err)));else resolve();
-      });
-    });
-    if(existing.length && name==='ctAnimVariants' && !driverStatus(name).ready)
-      throw Error('当前 ctAnimVariants.js 缺少事件配置属性。请先备份项目定制，更新为插件 runtime 目录的版本并重新解析。');
-    await waitFor(()=>driverStatus(name).ready,'驱动属性注册');
-    assertEditor();
-    return driverStatus(name).id;
+    if(!Object.hasOwn(sources,name))throw Error('未知脚本');
+    const report=await dependencies.ensure(s,[name]);
+    return report.rows[name].id;
   }
-  function environment(s) {
+  function environment(s,report=dependencies.inventory()) {
     const issues=[];
     if (!same(s)) issues.push('工程、分支或场景变更，请重新选择目录');
     if (!editor.call('permissions:write')) issues.push('当前没有编辑权限');
     if (!entities.root || !assets.createAnimStateGraph || !assets.createTemplate || !g.schema?.components?.getDefaultData)
       issues.push('当前 Editor 无法创建角色或资源');
-    if (advanced(s)) {
-      if (!driverStatus().ready) issues.push('请在口型配置中安装或解析 ctMouthDriver');
-      if (!s.hostReady) issues.push('请先核实小程序宿主的随包脚本加载能力');
-    }
-    const policy=facePolicy(s);
-    if (policy.blink && !driverStatus('blinkEyes').ready) issues.push('请安装或解析 blinkEyes');
-    for (const script of ['sdsAudioPlayer','sdsAssistant',...(policy.lip ? ['sdsLipSync'] : [])]) {
-      const asset = editor.call('assets:scripts:assetByScript',script);
-      if (!asset?.get('data.scripts.'+script)) issues.push('缺少脚本 '+script);
-    }
-    return issues;
+    if (advanced(s) && !s.hostReady)issues.push('请先核实小程序宿主的随包脚本加载能力');
+    return issues.concat(neededIssues(report,facePolicy(s).order));
   }
   async function shapes(id,signal) {
     const registry=runtime?.assets;
@@ -200,14 +146,11 @@ export function bridge(editor, pc, runtime, config) {
     const selectedId=s.catalog.folder.id;
     const selectedPath=s.catalog.path(s.catalog.folder);
     let templateFolderId=s.catalog.templateFolder?.id;
-    let controlId;
+    let checkDrivers;
     function guard() {
       if (!isActive() || !target || !same(s) || target.root!==entities.root) throw Error('工程、分支或场景已切换，请在当前场景重新选择目录');
       if (!editor.call('permissions:write')) throw Error('当前没有编辑权限');
-      if(controlId!=null) {
-        const status=driverStatus('ctAnimVariants');
-        if(!status.ready || status.id!==controlId)throw Error('ctAnimVariants 脚本已变化，请重新生成');
-      }
+      checkDrivers?.();
       const folder=templateFolderId && assets.get(templateFolderId);
       if (assets.get(selectedId)?.get('type')!=='folder' || (templateFolderId &&
           (folder?.get('type')!=='folder' || folder.get('name')?.toLowerCase()!==TEMPLATE_DIR ||
@@ -247,13 +190,9 @@ export function bridge(editor, pc, runtime, config) {
       s.mouthConfig=mouthConfig(s,s.rows,analysis);
     }
     preflight();
-    // Only create a shared script after review and validation. Reuse an
-    // existing file, including one created by another role in this project.
-    if(!driverStatus('ctAnimVariants').ready) {
-      progress('安装并解析 ctAnimVariants');
-      await installDriver(s,'ctAnimVariants');
-    }
-    controlId=driverStatus('ctAnimVariants').id;
+    const required=facePolicy(s).order;
+    const report=await dependencies.ensure({...s,cancelled:()=>!isActive()},required,progress);
+    checkDrivers=dependencies.pin(report,required);
     preflight();
     const folderId=s.catalog.folder.id, graphFolderId=s.catalog.graphFolder.id;
     const guid=pc.guid.create(), rootId=pc.guid.create();
@@ -308,25 +247,14 @@ export function bridge(editor, pc, runtime, config) {
         s.rows=s.rows.map(row=>({...row,id:voice.replacements.get(row.id)??row.id}));
       }
       const parts=components(s,stateId,guid,k=>g.schema.components.getDefaultData(k));
+      const expected=structuredClone(parts);
       guard();
       root=entities.create({name:s.role.trim(),resource_id:rootId,parent:target.root,
         children:[{name:'Model',resource_id:guid,rotation:modelRotation(s.params),scale:Array(3).fill(s.params.scale),components:parts}]},
         {history:true,select:false});
       if (!root || !entities.get(guid) || root.get('resource_id')!==rootId ||
         root.get('parent')!==target.root.get('resource_id')) throw Error('角色未创建在当前场景 Root 下');
-      function verify(c,id) {
-        if (c?.model?.asset!==s.modelId || c.anim?.stateGraphAsset!==stateId ||
-          !s.rows.every(r=>c.anim?.animationAssets?.['Base:'+r.key]?.asset===r.id) ||
-          c.script?.order?.join()!==parts.script.order.join() ||
-          (parts.sound && c.sound?.positional!==false) ||
-          (parts.script.scripts.ctAnimVariants && (!c.script?.scripts?.ctAnimVariants?.enabled ||
-            Object.entries(parts.script.scripts.ctAnimVariants.attributes).some(([k,v])=>c.script.scripts.ctAnimVariants.attributes?.[k]!==v))) ||
-          (parts.script.scripts.blinkEyes && !c.script?.scripts?.blinkEyes?.enabled) ||
-          (advanced(s) ? c.script?.scripts?.[DRIVER]?.attributes?.profileV1!==s.mouthConfig.profileV1 :
-            facePolicy(s).lip && c.script?.scripts?.sdsLipSync?.attributes?.fallbackAudioPlayerEntity!==id))
-          throw Error('模型、动画或脚本引用不一致');
-      }
-      verify(entities.get(guid).get('components'),guid);
+      verifyModel(entities.get(guid).get('components'),expected,guid,'场景实例');
       guard();
       progress('创建 Template · '+s.name);
       templateRequested=true;
@@ -342,7 +270,8 @@ export function bridge(editor, pc, runtime, config) {
       if (!modelId || saved.get('name')!==s.name || Number(saved.get('path')?.at(-1))!==templateFolderId ||
           root.get('parent')!==target.root.get('resource_id') || entities.get(rootId)!==root)
         throw Error('Template 名、目录或关联不一致');
-      verify(saved.get('data.entities')[modelId]?.components,modelId);
+      verifyModel(saved.get('data.entities')[modelId]?.components,expected,modelId,'模板');
+      verifyModel(entities.get(guid)?.get('components'),expected,guid,'场景实例');
       if (s.select) selection.set([root],{history:true});
       return {id,stateId,rootId,name:s.name,count:s.rows.length,scripts:parts.script.order.length,repaired};
     } catch(e) {
@@ -371,5 +300,5 @@ export function bridge(editor, pc, runtime, config) {
   }
   const stamp=id=>fingerprint(assets.get(id));
   const instances=id=>entities.list().filter(e=>Number(e.get('template_id'))===id && e.get('parent')===entities.root?.get('resource_id')).length;
-  return {scan,context,same,destination,environment,locate,shapes,inspect,generate,stamp,instances,driverStatus,installDriver};
+  return {scan,context,same,destination,environment,dependencies,locate,shapes,inspect,generate,stamp,instances,driverStatus,installDriver};
 }

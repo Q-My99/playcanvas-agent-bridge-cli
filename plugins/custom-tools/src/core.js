@@ -1,4 +1,5 @@
 import { pinyin } from 'pinyin-pro';
+import {actionName} from './animation-names.js';
 import {decisions} from './conflicts.js';
 import {advanced,DRIVER,modeOf} from './mouth.js';
 import {workflowErrors,canExplain} from './workflow.js';
@@ -20,7 +21,9 @@ export const modelRotation=({pitch=0,yaw=180,roll=0})=>[pitch,yaw,roll];
 export function facePolicy(s) {
   const names=s.shapes?.names||[];
   const mouth=names.includes('jawOpen');
-  const eyes=names.includes('eyeBlinkLeft') && names.includes('eyeBlinkRight');
+  // Standard BlinkEyes writes both targets on morphInstances[0].
+  const first=s.shapes?.groups?.[0]??names;
+  const eyes=first.includes('eyeBlinkLeft') && first.includes('eyeBlinkRight');
   const standard=s.mouthDriveMode==='standard';
   const lip=!advanced(s) && !!s.lip && (!standard || mouth);
   const blink=eyes && (s.blink??standard);
@@ -108,11 +111,11 @@ export function check(s) {
   else if (!s.confirmed) errors.push('多个模型，请确认主模型');
   const keys = new Set(['START','ANY','END','__proto__','constructor','prototype']);
   for (const r of resolveRows(s.rows)) {
-    if (!/^[\p{L}\p{N}_-]+$/u.test(r.key) || keys.has(r.key)) errors.push('状态名重复、为空或含无效字符 ' + r.key);
+    if (!/^[\p{L}\p{N}_-]+$/u.test(r.key) || keys.has(r.key)) errors.push(!r.key?'请给新增的动作起名，例如「挥手」':keys.has(r.key)?'动作名重复或已被占用，请换个名称 '+r.key:'动作名请使用中文、字母、数字、下划线或短横线 '+r.key);
     keys.add(r.key);
-    if (!c.clips.some(x => x.id === r.id)) errors.push(r.key + (r.ambiguous ? ' 有多个候选，请指定' : ' 缺少动画'));
-    else if (r.fallback) warnings.push(r.key + ' 使用 idle');
-    else if (r.alias) warnings.push(r.key + ' 使用别名');
+    if (!c.clips.some(x => x.id === r.id)) errors.push((actionName(r.key)||'新动作') + (r.ambiguous ? ' 匹配了多段动画，请选一段' : ' 缺少动画'));
+    else if (r.fallback) warnings.push(actionName(r.key) + ' 借用待机动画');
+    else if (r.alias) warnings.push(actionName(r.key) + ' 按别名匹配');
   }
   for (const key of BASE) if (!keys.has(key)) errors.push('缺少状态 ' + key);
   const policy=facePolicy(s);
@@ -132,6 +135,8 @@ export function check(s) {
     for (const shape of s.workflow==='art'?[]:SHAPES) {
       if (!s.shapes.names.includes(shape)) (shape === 'jawOpen' && needsJaw ? errors : warnings).push('缺少 ' + shape);
     }
+    if(s.blink && !policy.eyes && ['eyeBlinkLeft','eyeBlinkRight'].every(k=>s.shapes.names.includes(k)))
+      warnings.push('首个 Morph 实例没有完整的左右眼通道，已跳过标准眨眼脚本');
     if (s.shapes.names.includes('jawOpen') && !s.shapes.groups[0]?.includes('jawOpen'))
       warnings.push('首个 Morph Instance 无 jawOpen，需验证助手口型');
   }
@@ -212,7 +217,7 @@ export function components(s,graphId,guid,getDefault) {
       debug:false,useSimpleCycle:!policy.realtime,fallbackAudioPlayerEntity:guid});
   }
   if (policy.blink) scripts.blinkEyes=script({
-    rightEyeMorphName:'eyeBlinkRight',leftEyeMorphName:'eyeBlinkLeft',blinkDelay:0.1,blinkDuration:0.3,blinkLoop:1.2
+    rightEyeMorphName:'eyeBlinkRight',leftEyeMorphName:'eyeBlinkLeft',blinkDelay:4,blinkDuration:0.1,blinkLoop:4
   });
   scripts.ctAnimVariants=script({...variantAttributes(s),autoExplain:policy.autoExplain});
   if (policy.sound) {

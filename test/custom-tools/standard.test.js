@@ -55,17 +55,41 @@ test('原始正负 X 和正负 Z 仅旋转子节点使面部指向父节点负 Z
   }
   expect(modelRotation({pitch:-90,yaw:-20,roll:45})).toEqual([-90,-20,45]);
 });
-test('眨眼保留已有眼部曲线，对无动画的网格补眨眼，不改嘴部',()=>{
-  function Blink(){} Blink.attributes={add(){}};
-  vm.runInNewContext(fs.readFileSync(new URL('../../plugins/custom-tools/runtime/BlinkEyes.js',import.meta.url),'utf8'),{pc:{createScript:()=>Blink}});
-  const b=new Blink(),writes=[];
-  const mi={morph:{targets:full.map(name=>({name}))},setWeight:(i,v)=>writes.push([i,v])};
-  const track={curves:[{paths:[{entityPath:['face'],propertyPath:['weight.1']}],output:0}],outputs:[{data:[0,1,0]}]};
-  Object.assign(b,build(sample(full)).script.scripts.blinkEyes.attributes,{on(){},app:{assets:{get:()=>({resource:track})}},
-    entity:{model:{model:{meshInstances:[{node:{name:'face'},morphInstance:mi}]}},
-      anim:{baseLayer:{activeState:'idle'},animationAssets:{'Base:idle':{asset:5}}}}});
-  b.initialize();b.postUpdate(.25);
-  expect(writes.length).toBe(1);expect(writes[0][0]).toBe(2);
-  expect(writes[0][1]).toBeCloseTo(1,5);b.postUpdate(.2);
-  expect(writes.at(-1)).toEqual([2,0]);
+test('标准工程眨眼要求首个 Morph 实例同时包含双眼',()=>{
+  const s=sample(full);
+  s.shapes.groups=[['jawOpen'],['eyeBlinkLeft','eyeBlinkRight']];
+  expect(facePolicy(s).blink).toBe(false);
+  expect(build(s).script.scripts.blinkEyes).toBeUndefined();
+  expect(check(s).warnings.join()).toContain('首个 Morph');
+  s.shapes.groups=[full];
+  expect(facePolicy(s).blink).toBe(true);
+});
+test('内置标准脚本与模板默认值一致，Tween 驱动双眼并响应讲解事件',()=>{
+  function Blink(){}
+  const defaults={},handlers={},writes=[],steps=[];
+  Blink.attributes={add:(k,v)=>defaults[k]=v.default};
+  const pc={createScript:name=>{expect(name).toBe('blinkEyes');return Blink;},SineInOut:'sine'};
+  vm.runInNewContext(fs.readFileSync(new URL('../../plugins/custom-tools/runtime/BlinkEyes.js',import.meta.url),'utf8'),{pc});
+  const generated=build(sample(full)).script.scripts.blinkEyes.attributes;
+  expect(generated).toEqual(defaults);
+  expect(generated).toEqual({rightEyeMorphName:'eyeBlinkRight',leftEyeMorphName:'eyeBlinkLeft',blinkDuration:.1,blinkDelay:4,blinkLoop:4});
+  const on=(event,callback)=>{handlers[event]=callback;};
+  const mi={_weightMap:new Map(full.map((name,i)=>[name,i])),setWeight:(k,v)=>writes.push([k,v])};
+  const tween={to:(goal,duration,easing)=>{steps.push([goal.value,duration,easing]);return tween;},
+    repeat:(count,interval)=>{steps.push([count,interval]);return tween;},
+    delay:time=>{steps.push(time);return tween;},start:()=>tween,on:(event,fn)=>{on(event,fn);return {off(){}};},
+    stop:()=>steps.push('stop')};
+  let state;
+  const b=Object.assign(new Blink(),generated,{on,app:{on,off:(event,fn)=>{if(handlers[event]===fn)delete handlers[event];}},entity:{
+    model:{model:{morphInstances:[mi]}},tween:value=>{state=value;return tween;}
+  }});
+  b.initialize();
+  expect(steps).toEqual([[-1,.1,'sine'],[Infinity,4],4]);
+  expect(b.shouldTalk).toBe(false);
+  handlers.startTakling();expect(b.shouldTalk).toBe(true);
+  handlers.stopTakling();expect(b.shouldTalk).toBe(false);
+  for(const value of [1,0,-1]){state.value=value;handlers.update();}
+  expect(writes).toEqual([0,1,0].flatMap(v=>[['eyeBlinkRight',v],['eyeBlinkLeft',v]]));
+  handlers.destroy();expect(steps.at(-1)).toBe('stop');
+  expect(handlers.startTakling).toBeUndefined();expect(handlers.stopTakling).toBeUndefined();
 });

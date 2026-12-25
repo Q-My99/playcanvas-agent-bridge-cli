@@ -94,15 +94,15 @@ export function eventErrors(s) {
   const keyExists=name=>s.rows.some(r=>r.key===name);
   if(variantPlan(s).enabled) {
     if(options.receiveAssistant!==false && options.explainTarget && !keyExists(options.explainTarget))
-      issues.push('讲解指令目标已移除，请重新选择');
+      issues.push('原来的讲解动作已移除，请重新选择');
     if(options.customEnabled) {
       const event=options.customEvent?.trim();
-      if(!event || /^(navigator|assistant)_/.test(event))issues.push('请填写业务事件名，避开 navigator_ 和 assistant_ 前缀');
-      if(!options.customTarget || !keyExists(options.customTarget))issues.push('请选择有效的业务事件目标');
+      if(!event || /^(navigator|assistant)_/.test(event))issues.push('请填写项目已有的互动名称，不能以 navigator_ 或 assistant_ 开头');
+      if(!options.customTarget || !keyExists(options.customTarget))issues.push('请选择互动时要播放的动作');
     }
   }
   if(s.autoExplain && options.releaseDelay!==undefined &&
-      (!Number.isFinite(options.releaseDelay)||options.releaseDelay<0))issues.push('停音等待须为非负秒数');
+      (!Number.isFinite(options.releaseDelay)||options.releaseDelay<0))issues.push('播完后的等待时间不能小于 0 秒');
   return issues;
 }
 

@@ -1,0 +1,98 @@
+<div id="lab">
+  <div id="screen">
+    <header><div class="brand"><svg viewBox="0 0 32 32"><path d="M4 11V5h6m12 0h6v6M4 21v6h6m12 0h6v-6M9 22c1-6 13-6 14 0M16 9a4 4 0 1 0 .01 0" /></svg></div>
+      <div><b>数字人测试台</b><small>TEST SCENE</small></div>
+      <button id="hide" title="收起或展开面板" aria-label="收起或展开面板">控制面板</button>
+    </header>
+    <div id="empty" hidden><b>等待数字人</b><p>将标品数字人 Template 拖入 TestScene 的 TinyAppRoot，保存后重新 Launch。</p></div>
+    <div id="cameraTools"><button id="body" class="active">全身</button><button id="face">面部</button><button id="resetView">复位</button></div>
+    <div id="viewHint">拖动旋转视角　·　滚轮缩放</div>
+    <div id="telemetry">
+      <div class="row"><i></i><strong id="active">准备中</strong><span id="blend"></span><span class="push" id="clock">0.00 s</span></div>
+      <div class="track"><div id="timeBar"></div></div>
+      <div class="gauges"><label>口型 <b id="jaw">--</b><meter id="jawBar"></meter></label><label>左眼 <b id="left">--</b><meter id="leftBar"></meter></label><label>右眼 <b id="right">--</b><meter id="rightBar"></meter></label></div>
+    </div>
+  </div>
+  <aside>
+    <div class="head"><div class="row"><h2>测试控制</h2><span class="push tag" id="fps">-- FPS</span></div>
+      <select id="actor" aria-label="选择数字人"></select>
+    </div>
+    <nav><button data-tab="nav" class="active">导航</button><button data-tab="anim">动画</button><button data-tab="mix">过渡</button><button data-tab="say">讲解</button><button data-tab="morph">面部</button></nav>
+    <main>
+      <section data-page="nav">
+        <h3>模拟导航</h3>
+        <div class="card">
+          <div class="row"><b id="navState">等待开始</b><span class="push" id="distance">0.0 m</span></div>
+          <div id="route"></div>
+          <div class="row"><button id="tour" class="primary grow">▶　开始巡游</button><button id="resetTour">重置</button></div>
+        </div>
+        <h3>单步触发</h3>
+        <div id="steps" class="grid"></div>
+        <label class="line"><input id="motion" type="checkbox" checked> 跟随移动 <small>按助手速度模拟走跑</small></label>
+        <p>触发真实导航事件及配套助手指令。路线为本地模拟，角色停下时转向镜头。</p>
+      </section>
+      <section data-page="anim" hidden>
+        <h3>动作库 <small id="total"></small></h3>
+        <div id="clips" class="grid"></div>
+        <div class="row"><button id="pause" class="grow">暂停</button><button id="restart" class="grow">重播</button></div>
+        <label>播放速度 <output id="speedLabel">1.00 ×</output><input id="speed" type="range" min=".1" max="2" step=".05" value="1"></label>
+        <p>显示当前角色 Base 层已绑定的动作。点击名称可点播独立变体，循环行为沿用状态机。</p>
+      </section>
+      <section data-page="mix" hidden>
+        <h3>两段动作切换</h3>
+        <label>起始动作<select id="from"></select></label>
+        <label>目标动作<select id="to"></select></label>
+        <label>过渡方式<select id="mixMode"><option value="graph">使用状态机过渡</option><option value="custom">指定混合时间</option></select></label>
+        <label id="mixTimeBox" hidden>混合时间（秒）<input type="number" min="0" max="10" step="0.01" value="0.3" id="mixTime"></label>
+        <label>切换前等待（秒）<input id="hold" type="number" min="0" max="60" value="1" step=".01"></label>
+        <div class="row"><button class="primary grow" id="transition">▶　预览过渡</button><button id="swap">调换</button></div>
+        <p id="mixInfo"></p><div class="card" id="mixResult">等待预览</div>
+      </section>
+      <section data-page="say" hidden>
+        <h3>讲解与口型</h3>
+        <label>讲解动作<select id="talk"></select></label>
+        <div class="card voices">
+          <label>测试音频<select id="voice"></select></label>
+          <p id="voiceInfo" aria-live="polite"></p>
+          <input type="file" id="file" multiple hidden accept=".mp3,.wav,.m4a,.ogg,.aac,.opus">
+          <input type="file" id="linkFile" hidden accept=".mp3,.wav,.m4a,.ogg,.aac,.opus">
+          <div class="row">
+            <button id="chooseFile" class="grow" title="可多选，每个文件会单独加入列表">＋ 添加本地</button>
+            <button id="linkVoice" class="grow" title="临时替换这一项的音频，保留原配置">关联本地</button>
+            <button id="removeVoice" hidden>恢复</button>
+          </div>
+          <p>播放中切换会从头播放。本地文件仅本页可用，不会上传。</p>
+        </div>
+        <label class="line"><input id="byVoice" type="checkbox"> 仅播音频，检查语音自动讲解</label>
+        <button id="speak" class="primary wide">▶　播放讲解</button>
+        <p id="speechHint"></p>
+        <p>测试结束回到待机，手动选择其他动作可打断讲解。</p>
+      </section>
+      <section data-page="morph" hidden>
+        <div class="row faceTabs"><button class="grow active" id="tuneTab">脚本参数</button><button class="grow" id="manualTab">手动检查</button></div>
+        <div id="faceTune">
+          <div class="row"><h3>口型 <small id="lipTitle"></small></h3><button class="push mini" id="testTalk">试听讲解</button></div>
+          <div id="lipFields"></div>
+          <div class="row"><h3>眨眼 <small id="eyeTitle"></small></h3><button class="push mini" id="autoPreview">自动预览</button><button class="mini" id="testBlink">眨一次</button></div>
+          <div id="eyeFields"></div>
+          <label class="line" id="attachRow"><input type="checkbox" id="attachBlink"> 应用时同时挂载 blinkEyes</label>
+          <div class="faceSave">
+            <p id="faceInfo" role="status"></p>
+            <div class="row"><button id="resetFace">还原</button><button id="applyFace" class="primary grow">应用到测试角色</button></div>
+          </div>
+        </div>
+        <div id="faceManual" hidden>
+        <h3>口型检查</h3>
+        <label>张嘴幅度 <output id="jawLabel">0%</output><input type="range" min="0" max="1" step=".01" id="openJaw" value="0"></label>
+        <div class="row"><button id="jawCycle" class="grow">连续开合</button><button id="freeJaw">释放口型</button></div>
+        <h3>眨眼检查</h3>
+        <div class="grid"><button id="blinkL">左眼</button><button id="blinkR">右眼</button></div>
+        <button class="primary wide" id="blinkBoth">双眼眨眼</button>
+        <label class="line"><input id="repeatBlink" type="checkbox"> 按当前延迟和间隔模拟眨眼</label>
+        <p id="channels"></p><p>手动测试临时写入 Morph 权重。释放后可观察角色自带的脚本和动画。</p>
+        </div>
+      </section>
+    </main>
+    <footer><div id="notice" role="status"></div><button id="stop" class="wide">■　停止测试，回到待机</button></footer>
+  </aside>
+</div>

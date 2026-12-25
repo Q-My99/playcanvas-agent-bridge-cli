@@ -12,6 +12,17 @@ function entry(id,type,name,path=[],data={}) {
 const folder=entry(1,'folder','傣族园_猫多哩');
 entry(10,'folder','Scripts');
 let driver,blink,explain,variants;
+function coreScripts(){
+  const numbers=keys=>Object.fromEntries(keys.split(' ').map(k=>[k,{type:'number'}]));
+  return {
+    sdsAudioPlayer:{attributes:{slots:{type:'json',array:true}}},
+    sdsAssistant:{attributes:numbers('walkSpeed runSpeed defaultMouthSpeed blendShapeScale')},
+    sdsLipSync:{attributes:{...numbers('smoothFactor gain mouthSpeed'),slotName:{type:'string'},morphName:{type:'string'},
+      debug:{type:'boolean'},useSimpleCycle:{type:'boolean'},fallbackAudioPlayerEntity:{type:'entity'}}}
+  };
+}
+
+const core=entry(61,'script','tiny-allinone.js',[10],{scripts:coreScripts()});core.data.file={hash:'core'};
 entry(2,'folder','Animation',[1]);entry(3,'model','"猫多哩"',[1,2]);entry(4,'model','idle',[1]);
 ['idle','walk','run','talk','Introduce to the left'].forEach((key,i)=>entry(i+5,'animation',key,[1,2]));
 const globals={
@@ -34,7 +45,9 @@ const globals={
         const get=explain.get;explain.get=k=>k==='file.hash'?'test':get(k);return explain;
       }
       if (o.filename==='BlinkEyes.js' && o.text.includes("pc.createScript('blinkEyes')")) {
-        blink=entry(13,'script',o.filename,[10],{scripts:{blinkEyes:{attributes:{leftEyeMorphName:{type:'string'},rightEyeMorphName:{type:'string'}}}}});
+        if(!o.text.includes('this.entity.tween')||!o.text.includes('startTakling')||!o.text.includes('stopTakling'))
+          throw Error('眨眼脚本没有使用标准工程版本');
+        blink=entry(13,'script',o.filename,[10],{scripts:{blinkEyes:{attributes:{leftEyeMorphName:{type:'string'},rightEyeMorphName:{type:'string'},blinkDuration:{type:'number'},blinkLoop:{type:'number'},blinkDelay:{type:'number'}}}}});
         const get=blink.get;blink.get=k=>k==='file.hash'?'test':get(k);return blink;
       }
       if(o.folder.get('id')!==10||!o.text.includes("pc.createScript('ctMouthDriver')"))throw Error('驱动源码未内嵌');
@@ -47,6 +60,8 @@ const globals={
       log.push(x.name);
       const m=structuredClone(x.entity.data.children[0]);
       x.entity.data.template_ent_ids={[m.resource_id]:'copy'};
+      const eye=m.components.script.scripts.blinkEyes?.attributes;
+      if(eye?.blinkDuration!==.1||eye.blinkDelay!==4||eye.blinkLoop!==4)throw Error('眨眼参数与标准版不一致');
       const control=m.components.script.scripts.ctAnimVariants;
       if(!variants || !control?.enabled || control.attributes.overrideEnabled || control.attributes.autoExplain)
         throw Error('单动作未挂载，或错误接管事件');
@@ -81,6 +96,7 @@ for (const id of [3,5,22]) {
 }
 const inspectRoot=document.createElement('aside');document.body.append(inspectRoot);
 const editor={api:{globals},call:(key,o,callback)=>{
+  if(key==='scenes:list')return o([{id:91002,name:'当前场景'}]);
   if(key==='layout.attributes')return {dom:inspectRoot};
   if(key==='layout.assets')return panel;
   if(key==='assets:panel:currentFolder')panel.currentFolder=o;
@@ -88,7 +104,7 @@ const editor={api:{globals},call:(key,o,callback)=>{
   if(key==='layout.toolbar.scene')return {dom:{innerText:'测试场景'}};
   if(key==='drop:target'){drops.set(o.ref,o);return {destroy:()=>drops.delete(o.ref)};}
   if(key==='scripts:parse')return callback(null,{});
-  if(key==='assets:scripts:assetByScript')return o==='ctAnimVariants'?variants:o==='ctMouthDriver'?driver:o==='blinkEyes'?blink:o==='ctExplainOnSpeech'?explain:{get:()=>true};
+  if(key==='assets:scripts:assetByScript')return o==='ctAnimVariants'?variants:o==='ctMouthDriver'?driver:o==='blinkEyes'?blink:o==='ctExplainOnSpeech'?explain:core;
   return true;
 }};
 const pc={guid:{create:()=>crypto.randomUUID()}},plugin={callbacks:[],onDispose:fn=>plugin.callbacks.push(fn),dispose:()=>plugin.callbacks.forEach(fn=>fn())};
@@ -98,6 +114,15 @@ const runtimeApp={assets:{get:id=>id===4?{type:'model',resource:{morphInstances:
   {type:'animation',resource:{duration:1,inputs:[{data:[0,.5,1]}],outputs:[{data:[0,id===8?.8:0,0]}],
     curves:[{paths:[{entityPath:['head'],propertyPath:['weight.0']}],input:0,output:0,interpolation:1}]}}
 }};
+const originalFetch=window.fetch;
+window.fetch=(url,...args)=>{
+  if(typeof url==='string'&&url.startsWith('/api/assets/')){
+    const id=Number(url.split('/')[3]);
+    const names=Object.keys(db.get(id)?.get('data.scripts')||{});
+    return Promise.resolve(new Response(names.map(n=>'pc.createScript("'+n+'");').join(' ')+' // '+id));
+  }
+  return originalFetch(url,...args);
+};
 const bundle=document.createElement('script');
 const send=data=>fetch(location.pathname+'/report',{method:'POST',body:JSON.stringify(data)});
 bundle.src=location.pathname+'.js';
@@ -112,6 +137,23 @@ bundle.onload=async()=>{
     };
     $('toggle').click();$('open').click();
     check($('panel').dataset.stage==='empty' && $('chosen').getClientRects().length,'空白拖入页未显示');
+    $('projectCheck').click();
+    await new Promise(done=>setTimeout(done,50));
+    check(current()==='dependencies' && !variants && !driver && !blink,'独立环境检测应当只读');
+    const mockEyes={leftEyeMorphName:{type:'string'},rightEyeMorphName:{type:'string'},blinkLoop:{type:'number'},blinkDuration:{type:'number'},blinkDelay:{type:'number',default:4}};
+    for(const id of [71,72]){
+      const a=entry(id,'script',id===71?'BlinkEyes.js':'PrivateEyes.js',[10],{scripts:{blinkEyes:{attributes:{...mockEyes,blinkDelay:{type:'number',default:id===71?.1:4}}}}});
+      a.data.file={hash:String(id)};
+    }
+    $('depRescan').click();await new Promise(done=>setTimeout(done,110));
+    check($('depSummary').textContent.includes('1 组重复注册') && $('depList').textContent.includes('blinkDelay'),'跨目录注册冲突没有列出差异');
+    const keep=[...$('depList').querySelectorAll('button')].find(b=>b.textContent.includes('保留此版'));
+    check(keep,'缺少保留版本按钮 '+$('depList').textContent.slice(0,560));keep.click();
+    check(!$('depReview').hidden && $('depReview').textContent.includes('ctArchived_72_blinkEyes'),'未显示隔离计划');
+    $('depReview').querySelector('button').click();
+    check($('depReview').hidden && !log.length,'取消隔离时发生写入');
+    db.delete(71);db.delete(72);
+
     $('chosen').click();
     await new Promise(done=>setTimeout(done,80));
     check($('name').value==='MaoDuoLi','默认拼音不符');
@@ -131,7 +173,7 @@ bundle.onload=async()=>{
     check(!panel.collapsed && !panel.searchInput.value && panel.dropdownType.value==='all','未清除冲突筛选');
     tab('motion');
     check($('rows').firstElementChild.textContent.includes('start') && $('rows').children[1].textContent.includes('idle'),'入场未置顶');
-    check($('navRows').querySelector('select').getAttribute('aria-label')==='navigator_start','导航首项不是入场');
+    check($('navRows').querySelector('select').getAttribute('aria-label')==='入场时播放的动作','导航首项不是入场');
     await reveal($('rows').firstElementChild.querySelector('button'),5,2);
     $('status').click();
     check(current()==='person','底部提示没有定位未确认模型');
@@ -189,7 +231,7 @@ bundle.onload=async()=>{
     for(const width of [1011,760,680,480,360]){
       document.querySelector('main').style.width=width+'px';
       await new Promise(done=>setTimeout(done,60));
-      for(const id of ['person','voice','motion','output']){
+      for(const id of ['person','voice','motion','dependencies','output']){
         tab(id);
         check($('form').scrollWidth<=$('form').clientWidth+1,'横向溢出 '+id+' @'+width);
         check($('folder').getClientRects().length,'资源目录被隐藏');
@@ -199,12 +241,13 @@ bundle.onload=async()=>{
     check(override.value==='animation' && $('confirm').checked && $('name').value==='MaoDuoLi11','切换分区丢失配置');
     tab('motion');
     check(!$('generate').disabled,$('status').textContent);
+    db.delete(12);driver=undefined;db.delete(13);blink=undefined;
     $('generate').click();
-    await new Promise(done=>setTimeout(done,180));
+    await new Promise(done=>setTimeout(done,220));
     const status=$('status').textContent;
     check(current()==='output','生成结果未切到输出页');
     check(log[1]==='MaoDuoLi11' && status.includes('生成成功'),status);
-    check(variants && !explain,'未自动安装脚本或重复安装讲解脚本');
+    check(variants && driver && blink && !explain,'未自动安装脚本或重复安装讲解脚本');
     const directions=Object.values(db.get(21).get('data.transitions')).filter(t=>t.from>2 && t.conditions[0]);
     check(directions.length===12 && directions.filter(t=>t.time===.2).length===11,'生成的状态机方向或时间不一致');
     await reveal($('result'),22,20);
@@ -233,8 +276,8 @@ bundle.onload=async()=>{
     tab('motion');
     entry(41,'animation','idle_2',[1,2]);entry(42,'animation','idle_1',[1,2]);
     $('rescan').click();await new Promise(done=>setTimeout(done,100));
-    check($('variantHint').textContent.includes('idle × 3') && $('installVariants').hidden,'未自动开启事件覆盖');
-    check($('rows').children[2].firstChild.textContent==='idle_1','变体排序错误');
+    check($('variantHint').textContent.includes('待机 × 3') && $('installVariants').hidden,'未自动开启事件覆盖');
+    check($('rows').children[2].firstChild.textContent==='待机 1idle_1','变体排序错误');
     $('variantMode').value='off';$('variantMode').dispatchEvent(new Event('change'));
     check($('installVariants').hidden && $('navRules').hidden,'未能关闭事件覆盖');
     $('variantMode').value='auto';$('variantMode').dispatchEvent(new Event('change'));
@@ -244,14 +287,14 @@ bundle.onload=async()=>{
     control('receiveAssistant').click();
     check(control('listenApp').parentElement.hidden,'助手关闭后仍显示来源');
     control('receiveAssistant').click();control('listenApp').click();
-    check(document.querySelector('.ct-action-filter label').textContent==='start','动作筛选未将入场置顶');
+    check(document.querySelector('.ct-action-filter label').textContent==='入场 · start','动作筛选未将入场置顶');
     control('customEnabled').click();
-    check($('generate').disabled && $('report').textContent.includes('业务事件名'),'缺少业务配置应拦截');
+    check($('generate').disabled && $('report').textContent.includes('互动名称'),'缺少业务配置应拦截');
     control('customEvent').value='guide:wave';control('customEvent').dispatchEvent(new Event('input'));
     control('customTarget').value='idle_2';control('customTarget').dispatchEvent(new Event('change'));
-    check(!$('report').textContent.includes('业务事件'),'自定义配置无效');
+    check(!$('report').textContent.includes('互动时要播放'),'自定义配置无效');
     $('rows').children[1].querySelector('.ct-add-variant').click();
-    check($('rows').children[4].firstChild.textContent==='idle_3','无法手动添加变体');
+    check($('rows').children[4].firstChild.textContent==='待机 3idle_3','无法手动添加变体');
     $('rows').children[4].lastChild.click();
     $('allPairs').click();$('allPairs').click();
     check($('pairs').children.length===30,'六个绑定状态应有 30 条过渡');
@@ -276,18 +319,18 @@ bundle.onload=async()=>{
     await new Promise(done=>setTimeout(done,10));
     const wait=scriptPanel.querySelector('[data-target=targetWait]'),filter=scriptPanel.querySelector('[data-target=assistantActions]');
     check(scriptPanel.querySelectorAll('.custom-tools-anim-section').length===5,'分区缺失');
-    const help=scriptPanel.querySelector('[aria-label="助手指令说明"]'),bar=help.parentNode;
+    const help=scriptPanel.querySelector('[aria-label="动作点播说明"]'),bar=help.parentNode;
     const guide=bar.querySelector('.custom-tools-anim-guide');
     check(guide.hidden && bar.querySelector('span').textContent.includes('按动作名'),'缺少收起的助手说明或摘要');
     help.click();
-    check(!guide.hidden && guide.querySelectorAll('code.custom-tools-anim-example').length===3 && guide.textContent.includes('同帧'),'助手说明缺少来源或优先级');
+    check(!guide.hidden && guide.querySelectorAll('code.custom-tools-anim-example').length===3 && guide.textContent.includes('以导航设置为准') && !guide.querySelector('details').open,'助手说明缺少来源或优先级');
     bar.querySelector('.custom-tools-anim-section').click();check(guide.hidden,'收起分区未隐藏说明');
     bar.querySelector('.custom-tools-anim-section').click();
-    const settings=$('navRules').querySelector('[aria-label="助手指令说明"]');
+    const settings=$('navRules').querySelector('[aria-label="动作点播说明"]');
     settings.click();
     check($('eventSources').previousElementSibling.textContent===guide.textContent,'配置工具与 Inspector 说明不同步');
     settings.click();
-    check(wait.value==='idle' && wait.options[0].value==='start','目标初值或顺序错误');
+    check(wait.selectedOptions[0].textContent==='待机 · idle' && wait.value==='idle' && wait.options[0].value==='start','目标初值或顺序错误');
     wait.value='start';wait.dispatchEvent(new Event('change'));
     check(fields[paths+'targetWait'].value==='start','目标未写回原控件');
     filter.querySelector('input').click();

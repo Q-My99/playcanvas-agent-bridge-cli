@@ -1,3 +1,4 @@
+import {coreScripts} from './script-fixture.js';
 import source from '../../plugins/custom-tools/runtime/ctAnimVariants.js' with {type:'text'};
 const controlAttrs=Object.fromEntries([...source.matchAll(/CtAnimVariants\.attributes\.add\('[^']+',(\{.*\})\);/g)].map(m=>{const a=JSON.parse(m[1]);return [a.name,a];}));
 import {test,expect} from 'bun:test';
@@ -36,10 +37,11 @@ function setup(){
     m:{resource_id:'m',name:'Model',parent:'r',children:[],rotation:[0,180,0],scale:[1,1,1],components:oldParts}
   }});
   function link(id,t) {
-    const child=id+'Model',parts=structuredClone(t.get('data.entities.m')?.components||{});
+    const modelKey=Object.keys(t.get('data.entities')).find(k=>t.get('data.entities.'+k)?.components?.model);
+    const child=id+'Model',parts=structuredClone(t.get('data.entities.'+modelKey)?.components||{});
     parts.anim={...parts.anim,masks:{0:{mask:{RootNode:true}}}};
     if (parts.script?.scripts.sdsLipSync) parts.script.scripts.sdsLipSync.attributes.fallbackAudioPlayerEntity=child;
-    const root=observer({resource_id:id,name:'原角色',parent:'scene',template_id:t.get('id'),template_ent_ids:{[id]:'r',[child]:'m'}});
+    const root=observer({resource_id:id,name:'原角色',parent:'scene',template_id:t.get('id'),template_ent_ids:{[id]:'r',[child]:modelKey}});
     tree.set(id,root);tree.set(child,observer({resource_id:child,name:'Model',scale:[2,2,2],components:parts}));
     return root;
   }
@@ -56,9 +58,10 @@ function setup(){
   const entities={root:observer({resource_id:'scene'}),list:()=>[...tree.values()],get:id=>tree.get(id)};
   const g={assets,entities,branchId:'main',selection:{set(){}},schema:{components:{getDefaultData:()=>({})}}};
   const other={entities:{}};
+  const registered=observer({id:92,type:'script',data:{scripts:{...coreScripts(),ctAnimVariants:{attributes:controlAttrs}}}});
   const editor={api:{globals:g},call(k,...args){
     if(k==='permissions:write')return true;
-    if(k==='assets:scripts:assetByScript')return {get:key=>key==='id'?92:args[0]==='ctAnimVariants'?controlAttrs:true};
+    if(k==='assets:scripts:assetByScript')return registered.get('data.scripts.'+args[0])?registered:null;
     if(k==='scenes:list')args[0]([{id:10},{id:20,name:'其他场景'}]);
     if(k==='scenes:get')args[1](null,other);
     if(k==='assets:rename'){log.push('rename');args[0].set('name',args[1]);args[2]();}
@@ -81,7 +84,7 @@ test('切换新模式需通过驱动和宿主检查，更新后仅保留一个�
   const f=setup();
   f.choose('overwrite');
   Object.assign(f.s,{mouthDriveMode:'hybrid',hz:20,mouthScale:1,release:.12,compensate:true});
-  await expect(f.run()).rejects.toThrow('ctMouthDriver');
+  expect(f.api.driverStatus('ctMouthDriver').auto).toBe(true);
   const call=f.editor.call;
   f.editor.call=(k,...args)=>k==='assets:scripts:assetByScript' && args[0]==='ctMouthDriver'?
     {get:p=>p==='id'?100:{profileV1:{type:'string'},mouthDriveMode:{type:'string'}}}:call(k,...args);

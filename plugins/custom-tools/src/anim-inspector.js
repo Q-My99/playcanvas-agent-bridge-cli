@@ -1,4 +1,5 @@
 import {helpButton,sectionSummary} from './anim-help.js';
+import {actionLabel,captions,interactionHint} from './animation-names.js';
 import {BASE,NAV,navSuffix} from './variants.js';
 import css from './anim-inspector.css' with {type:'text'};
 
@@ -6,12 +7,10 @@ const path='components.script.scripts.ctAnimVariants.attributes.';
 const sections=[
   ['播放设置',['overrideEnabled','randomize']],
   ['导航动作',Object.keys(NAV).flatMap(event=>['receive'+navSuffix(event),'target'+navSuffix(event)])],
-  ['助手指令',['receiveAssistant','listenController','listenApp','listenEntity','assistantActions','explainTarget']],
-  ['自定义事件',['customEnabled','customEvent','customEntity','customTarget']],
+  ['动作点播',['receiveAssistant','listenController','listenApp','listenEntity','assistantActions','explainTarget']],
+  ['互动动作',['customEnabled','customEvent','customEntity','customTarget']],
   ['语音联动',['autoExplain','speechSlot','releaseDelay']]
 ];
-const labels={start:'入场',idle:'待机',walk:'行走',run:'跑步',explain:'讲解',stop:'到达',think:'思考',listen:'倾听'};
-const display=key=>Object.hasOwn(labels,key)?key+' · '+labels[key]:key;
 
 // Graph states are per model, while classic script metadata is project-wide.
 // Keep the original attribute and binding so overrides and history still work.
@@ -40,11 +39,12 @@ function controlFor(field,key,title) {
   };
   if(!multi)control.onchange=()=>commit(control.value);
   control.addEventListener('keydown',e=>e.stopPropagation());
-  const blank=key==='customTarget'?'未指定':key==='explainTarget'?'沿用 explain':'沿用生成配置';
+  const blank=key==='customTarget'?'请选择互动动作':key==='explainTarget'?'沿用讲解动作':'沿用创建时的设置';
   let signature;
-  function refresh(names) {
+  function refresh(names,labels) {
+    const display=name=>labels.get(name)||actionLabel(name);
     const value=field.value||'';
-    const next=JSON.stringify([names,value,writable()]);
+    const next=JSON.stringify([[...labels],value,writable()]);
     if(signature===next)return;
     signature=next;
     control.replaceChildren();
@@ -59,13 +59,13 @@ function controlFor(field,key,title) {
       control.value=value;
       control.disabled=!writable() || !names.length;
       control.classList.toggle('custom-tools-unbound',!!value&&!names.includes(value));
-      control.title=names.length?title+' · '+(value||blank):'当前角色没有可用的 Base 动画绑定';
+      control.title=names.length?captions[key].description:'请先为当前角色添加动画';
       return;
     }
     const summary=document.createElement('summary');
     const selected=new Set(value.split(/[\s,，、]+/).filter(Boolean));
-    summary.textContent=selected.size?[...selected].join(', '):'全部动作';
-    summary.title='勾选需要接管的指令。取消全部勾选时接收所有动作。';
+    summary.textContent=selected.size?[...selected].map(display).join('、'):'全部动作';
+    summary.title=captions[key].description;
     control.append(summary);
     for(const name of new Set([...names,...selected])) {
       const row=document.createElement('label'),check=document.createElement('input');
@@ -82,13 +82,14 @@ function controlFor(field,key,title) {
   field.dom.after(control);
   return {refresh,dispose(){
     control.remove();
-    field.dom.classList.remove('custom-tools-anim-original');
+    field.dom?.classList.remove('custom-tools-anim-original');
   }};
 }
 
 function decorate(panel,entity,assets) {
   const inspector=panel._attributesInspector,controls=[],summaries=[],cleanup=[],graphListeners=[];
   let graph,disposed=false,queued=false;
+  const tracked=[];
   const listen=(emitter,event,fn,list=cleanup)=>{
     const handle=emitter?.on?.(event,fn);
     if(handle?.unbind)list.push(()=>handle.unbind());
@@ -108,12 +109,27 @@ function decorate(panel,entity,assets) {
       graph=asset;
       for(const type of ['set','unset','insert','remove','move'])listen(graph?.observer||graph,'*:'+type,schedule,graphListeners);
     }
-    const names=graphOptions(graph?.get('data'),entity.get('components.anim.animationAssets')||{});
-    for(const c of controls)c.refresh(names);
+    const bindings=entity.get('components.anim.animationAssets')||{};
+    const names=graphOptions(graph?.get('data'),bindings);
     const attrs=inspector.value||entity.get(path.slice(0,-1))||{};
-    for(const {key,caption} of summaries) {
+    let groups={};
+    try{groups=JSON.parse(attrs.rulesV1||'{}')?.groups||{};}catch{}
+    const labels=new Map(names.map(name=>{
+      const item=assets.get(Number(bindings['Base:'+name].asset));
+      const clip=item?.get('type')==='animation'?item.get('name'):'';
+      return [name,actionLabel(name,groups,clip)];
+    }));
+    for(const c of controls)c.refresh(names,labels);
+    const delayRow=inspector.getField(path+'releaseDelay')?.parent.dom;
+    delayRow?.classList.toggle('custom-tools-anim-inactive',attrs.autoExplain===false);
+    for(const {key,caption,tip} of summaries) {
       const text=sectionSummary(key,attrs);
       if(caption.textContent!==text)caption.textContent=text;
+      if(tip){
+        const hint=attrs.overrideEnabled===false?'':interactionHint(attrs);
+        if(tip.textContent!==hint)tip.textContent=hint;
+        tip.hidden=!hint;
+      }
     }
   }
   let order=1;
@@ -127,18 +143,40 @@ function decorate(panel,entity,assets) {
     header.type='button';header.className='custom-tools-anim-section';
     header.append(title,caption);header.setAttribute('aria-expanded','true');
     const help=helpButton(keys[0],title);
-    summaries.push({key:keys[0],caption});
+    const tip=keys[0]==='customEnabled'?document.createElement('div'):null;
+    summaries.push({key:keys[0],caption,tip});
     bar.append(header,help.button,help.guide);first.before(bar);
     const rows=[];
     for(const [key,field] of fields) {
+      tracked.push([key,field.dom]);
       const row=field.parent.dom,prior=row.style.order;
+      const meta=captions[key];
+      // Preserve the native PCUI label, clipboard buttons, history and original field bindings.
+      const label=field.parent.label?.dom;
+      const node=label&&[...label.childNodes].find(n=>n.nodeType===3);
+      if(node&&meta){
+        const old=node.nodeValue,priorTitle=label.getAttribute('title');
+        node.nodeValue=meta.title;label.title=meta.description;
+        cleanup.push(()=>{node.nodeValue=old;if(priorTitle==null)label.removeAttribute('title');else label.title=priorTitle;});
+      }
+      if(key==='customEvent'){
+        const input=field.dom.querySelector('input');
+        if(input){
+          const old=input.placeholder;input.placeholder='例如 guide:wave';
+          cleanup.push(()=>{input.placeholder=old;});
+        }
+      }
       rows.push(row);row.style.order=String(order++);
-      cleanup.push(()=>{row.style.order=prior;row.classList.remove('custom-tools-anim-folded');});
+      cleanup.push(()=>{row.style.order=prior;row.classList.remove('custom-tools-anim-folded','custom-tools-anim-inactive');});
       if(/^target[A-Z]|Target$/.test(key)||key==='assistantActions') {
-        const c=controlFor(field,key,panel._attributes?.[key]?.title||key);
+        const c=controlFor(field,key,meta?.title||key);
         controls.push(c);cleanup.push(c.dispose);
         for(const event of ['change','enable','disable','readOnly'])listen(field,event,schedule);
       }
+    }
+    if(tip){
+      tip.className='custom-tools-interaction-tip';tip.style.order=String(order++);
+      rows.at(-1).after(tip);rows.push(tip);cleanup.push(()=>tip.remove());
     }
     header.onclick=()=>{
       const fold=header.getAttribute('aria-expanded')==='true';
@@ -156,7 +194,10 @@ function decorate(panel,entity,assets) {
   for(const type of ['set','unset','insert','remove'])listen(entity,'*:'+type,changed);
   for(const type of ['add','remove'])listen(assets,type,schedule);
   refresh();
-  return {inspector,entity,dispose(){disposed=true;clear(graphListeners);clear(cleanup);}};
+  // Script re-parsing can replace the native fields without recreating the Inspector object.
+  return {inspector,entity,current:()=>tracked.every(([key,dom])=>
+    dom.isConnected&&inspector.getField(path+key)?.dom===dom),
+    dispose(){disposed=true;clear(graphListeners);clear(cleanup);}};
 }
 
 export function mountAnimInspector(editor,plugin) {
@@ -173,7 +214,7 @@ export function mountAnimInspector(editor,plugin) {
       if(!entity?.get || !inspector.getField(path+'overrideEnabled'))continue;
       panels.add(panel);
       const old=active.get(panel);
-      if(old?.inspector===inspector && old.entity===entity)continue;
+      if(old?.inspector===inspector && old.entity===entity && old.current())continue;
       old?.dispose();
       active.set(panel,decorate(panel,entity,editor.api.globals.assets));
     }

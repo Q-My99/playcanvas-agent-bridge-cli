@@ -1,9 +1,13 @@
 {
   "id": "custom-tools",
   "name": "Custom Tools",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "apiVersion": 1,
   "minPcbridgeVersion": "0.9.3",
-  "description": "标品数字人 · 自动识别语音驱动与美术动画、贴图面部复核、双流程生成",
-  "page": { "editor": "page/editor.js" }
+  "description": "标品数字人 · 动画与互动配置、工程依赖检查、TestScene 预览与面部调参",
+  "node": "node/index.js",
+  "page": { "editor": "page/editor.js", "launch": "page/launch.js" },
+  "actions": {
+    "applyFace": { "description": "从 Launch 将面部参数写回同工程、同分支的 TestScene 测试实例。" }
+  }
 }

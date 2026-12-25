@@ -1,3 +1,7 @@
+import {buildTestScene} from './test-scene.js';
+import {actionName,actionLabel} from './animation-names.js';
+import {writeFace} from './write-face.js';
+import {dependencyView} from './dependency-view.js';
 import css from './panel.css' with { type:'text' };
 import { view, icon } from './view.js';
 import { TEMPLATE_DIR, BASE, SHAPES, mapping, resolveRows, defaults, check, graphName, templateName, validName, facePolicy, facingYaw, modelRotation } from './core.js';
@@ -15,6 +19,7 @@ function mount() {
   const config=window.config;
   if (!config?.project?.id || editor.isCodeEditor===true || !editor.api.globals.entities) return;
   const api=bridge(editor,pc,runtimeApp,config);
+  plugin.handle?.('writeFace',params=>writeFace(editor,params));
   mountAnimInspector(editor,plugin);
   const viewport=editor.call('layout.viewport')?.dom;
   if (!viewport) return;
@@ -32,6 +37,20 @@ function mount() {
   let state=null, busy=false, disposed=false, drag=null, loading, result=null;
   let trackCheck,navigation;
   const renderConflicts=conflictView(el.conflicts,api,locate,refresh,text=>status(text,'bad'));
+  async function runDependencyTask(s,work) {
+    if(busy || disposed || s!==state)return;
+    busy=true;el.body.inert=true;el.generate.disabled=el.close.disabled=el.cancel.disabled=true;
+    status('正在核对工程依赖…');
+    try{
+      const text=await work({...s,cancelled:()=>disposed||state!==s||!s.context});
+      return {text,tone:'ok'};
+    }catch(e){return {text:e.message,tone:'bad'};}
+    finally{
+      busy=false;el.body.inert=false;el.close.disabled=el.cancel.disabled=false;
+      if(!disposed && state===s)refresh();
+    }
+  }
+  const deps=dependencyView(el,api,locate,()=>state,runDependencyTask,refresh);
   const tabs=[...el.nav.querySelectorAll('[data-tab]')];
   const panes=[...el.form.querySelectorAll('[data-pane]')];
   let page='person',issueTarget=null,flashTimer,marked;
@@ -46,6 +65,7 @@ function mount() {
       tab.tabIndex=active?0:-1;tab.setAttribute('aria-selected',String(active));
     }
     el.form.scrollTop=reset?0:offsets[key]||0;
+    if(key==='dependencies')deps.scan();
   }
   tabs.forEach((tab,index)=>{
     tab.onclick=()=>showPage(tab.dataset.tab);
@@ -74,7 +94,7 @@ function mount() {
   }
   el.form.addEventListener('pointerdown',clearMark);
   el.form.addEventListener('input',clearMark);
-  function markIssues(s,errors,conflicts){
+  function markIssues(s,errors,conflicts,dependencyErrors){
     const problems=[];
     function add(target,text){problems.push({target,text});}
     if(!s.role.trim())add(el.role,'填写角色名称');
@@ -84,9 +104,7 @@ function mount() {
     if(s.shapeError)add(el.retry,'重新检测模型表情');
     if(!s.workflow && s.evidence)add(el.flow,'选择口型工作流');
     if(needsReview(s) && !s.artChecked)add(el.artReview,'核对面部表现');
-    for(const field of ['installBlink','install'])
-      if(!el[field].hidden && el[field].parentElement?.closest('[hidden]:not([data-pane])')==null)
-        add(el[field],el[field].textContent);
+    for(const error of dependencyErrors)add(el.depSummary,'工程依赖 · '+error);
     if(advanced(s)&&!s.hostReady)add(el.hostReady.closest('label'),'核实小程序宿主兼容性');
     if(s.trackError)add(el.retry,'重新检测动画');
     for (const name of ['pitch','yaw','roll','mouthScale','release']) {
@@ -152,7 +170,7 @@ function mount() {
     attempt(()=>api.locate(id,navigation.signal,msg=>status(msg,'warn')));
   }
   function menu(open) {
-    el.open.hidden=!open;
+    el.menu.hidden=el.open.hidden=!open;
     el.toggle.setAttribute('aria-expanded',String(open));
   }
   function place(left,top) {
@@ -170,7 +188,7 @@ function mount() {
     loading?.abort();
     trackCheck?.abort();trackCheck=null;
     loading=null;
-    state=null; result=null;
+    deps.reset();state=null; result=null;
     release(rowDrops); release(staticDrops);
     el.rows.replaceChildren();
     el.body.inert=false;
@@ -203,7 +221,33 @@ function mount() {
     drop(el.model,'model',id=>chooseModel(id,true));
     el.panel.tabIndex=-1;el.panel.focus({preventScroll:true});
   }
+  el.projectCheck.onclick=()=>attempt(()=>{
+    const target=showScene();
+    if(!target)throw Error('请等待场景加载完成');
+    state={auditOnly:true,context:target.key,rows:[]};
+    el.panel.dataset.stage='audit';el.form.hidden=false;
+    el.path.textContent='检查当前工程';el.count.textContent='拖入角色目录后可按角色配置检测。';
+    el.chosen.textContent='使用选中的文件夹';
+    showPage('dependencies',true);place();refresh();
+  });
+  el.open.hidden=true;
   el.toggle.onclick=()=>menu(el.open.hidden);
+  el.dismissBuild.onclick=()=>{el.buildNotice.hidden=true;};
+  el.testScene.onclick=async()=>{
+    if(disposed||busy||el.testScene.disabled)return;
+    if(!el.panel.hidden){menu(false);status('请先关闭配置窗口，保留需要的设置后再构建测试场景','warn');return;}
+    menu(false);
+    const message=(text,error=false)=>{
+      el.buildNotice.hidden=false;el.buildNotice.classList.toggle('ct-build-error',error);
+      el.buildMessage.textContent=text;
+    };
+    el.testScene.disabled=el.open.disabled=true;
+    try {
+      const built=await buildTestScene(editor,pc,api,message,()=>!disposed);
+      message('TestScene #'+built.id+' 已就绪。'+(built.name?'已带入 '+built.name+'，点击 Launch 开始测试。':'将数字人 Template 拖入 TinyAppRoot，再点击 Launch。'));
+    } catch(e){message(e?.message||'构建未完成，请检查当前场景。',true);}
+    finally{el.testScene.disabled=el.open.disabled=false;}
+  };
   el.open.onclick=()=>attempt(open);
   el.close.onclick=close;
   el.cancel.onclick=()=>{
@@ -236,7 +280,7 @@ function mount() {
     clearMark();navigation?.abort();
     trackCheck?.abort();
     unload?.unbind?.();
-    disposed=true; loading?.abort(); globalEvents.abort(); resize.disconnect();
+    disposed=true;deps.reset(); loading?.abort(); globalEvents.abort(); resize.disconnect();
     release(rowDrops); release(staticDrops); host.remove();
   });
 
@@ -295,11 +339,12 @@ function mount() {
   el.autoExplain.onchange=()=>{state.autoExplain=el.autoExplain.checked;refresh();};
   async function installScript(name) {
     if(busy || !state)return;
+    if(!api.driverStatus(name).auto){showPage('dependencies',true);return;}
     const original=state;
     busy=true;el.body.inert=true;el.generate.disabled=el.close.disabled=el.cancel.disabled=true;
     status('正在创建或解析 '+name+'…');
     let error;
-    try{await api.installDriver(original,name);}catch(e){error=e.message;}
+    try{await api.installDriver({...original,cancelled:()=>disposed||state!==original},name);}catch(e){error=e.message;}
     finally{
       busy=false;el.body.inert=false;el.close.disabled=el.cancel.disabled=false;
       if (!disposed && state===original) {
@@ -322,7 +367,7 @@ function mount() {
     showCatalog();
     chooseModel(c.models.some(x=>x.id===state.modelId)?state.modelId:0,state.confirmed);
   });
-  el.status.onclick=()=>jump(result?el.report:issueTarget||el.report);
+  el.status.onclick=()=>!state?.auditOnly && jump(result?el.report:issueTarget||el.report);
   el.result.onclick=()=>{ if (result) locate(result.id); };
   function addOption(select,text,value,title) {
     const option=new Option(text,String(value));
@@ -345,7 +390,7 @@ function mount() {
     const target=showScene();
     if(!target)throw Error('当前场景尚未加载，请稍后再选目录');
     const c=api.scan(id);
-    result=null;
+    deps.reset();result=null;
     state={context:target.key,catalog:c,role:c.role,name:templateName(c.role),edited:false,choices:{},
       workflow:'',mouthDriveMode:'passthrough',blink:false,realtime:true,keepSound:false,hz:20,mouthScale:1,release:0.12,compensate:true,spectrum:false,hostReady:false,
       variantMode:'auto',variantOrder:'sequence',eventOptions:{...eventDefaults},blend:0,pairs:[],navTargets:{},
@@ -434,12 +479,12 @@ function mount() {
       function endpoint(field) {
         if(p.automatic || p.exact) {
           const name=document.createElement('span');
-          name.textContent=name.title=p[field];name.className='ell';
+          name.textContent=actionName(p[field]);name.title=actionLabel(p[field]);name.className='ell';
           return name;
         }
         const sel=document.createElement('select');
         sel.setAttribute('aria-label',field==='from'?'过渡来源':'过渡目标');
-        for(const r of s.rows)if(r.key)addOption(sel,r.key,r.key);
+        for(const r of s.rows)if(r.key)addOption(sel,actionLabel(r.key),r.key);
         if(!s.rows.some(r=>r.key===p[field]))addOption(sel,'已移除 · '+p[field],p[field]);
         sel.value=p[field];
         sel.onchange=()=>{p[field]=sel.value;refresh();};
@@ -465,7 +510,7 @@ function mount() {
     el.blendRows.replaceChildren();
     for(const row of s.rows) {
       const label=document.createElement('label'),name=document.createElement('span'),input=document.createElement('input');
-      name.textContent=row.key||'自定义动作';
+      name.textContent=actionName(row.key)||'新动作';name.title=actionLabel(row.key);
       input.type='number';input.step='any';input.min='0';
       input.value=row.blend??'';input.placeholder=String(s.blend);
       input.setAttribute('aria-label',name.textContent+' 过渡秒数');
@@ -477,9 +522,9 @@ function mount() {
     }
     eventFields.render(s);
   }
-  function motionSummary(s) {
+  function motionSummary(s,report=api.dependencies.inventory()) {
     const {groups,enabled}=variantPlan(s);
-    const names=Object.keys(groups).map(key=>key+' × '+groups[key].length);
+    const names=Object.keys(groups).map(key=>actionName(key)+' × '+groups[key].length);
     el.variantOrder.disabled=!enabled;
     const bound=new Set(boundStates(s.rows));
     const valid=s.pairs.filter(p=>!p.automatic || (bound.has(p.from)&&bound.has(p.to)));
@@ -493,11 +538,12 @@ function mount() {
     el.addPair.disabled=el.allPairs.disabled || new Set(assigned.map(p=>p.from+'>'+p.to)).size>=count;
     el.navRules.hidden=!enabled;
     eventFields.update(s);
-    el.installVariants.hidden=api.driverStatus('ctAnimVariants').ready;
+    el.installVariants.hidden=report.rows.ctAnimVariants.ready;
+    el.installVariants.textContent=report.rows.ctAnimVariants.auto?'提前安装':'核对工程依赖';
     el.installVariants.title='在 Scripts 目录创建或解析 ctAnimVariants.js，保留已有源码';
-    el.variantHint.textContent=(names.join('、')||'单动作')+' · '+(enabled?'事件覆盖已开启':'沿用原有事件')+
-      (el.installVariants.hidden?' · 将挂载 ctAnimVariants':' · 生成时自动安装并挂载 ctAnimVariants');
-    el.variantHint.title=enabled?'每次收到动画指令切换一次，navigator_wait 延后一帧':'开启后可指定导航事件对应的动画';
+    el.variantHint.textContent=(names.join('、')||'每个动作一段动画')+' · '+(enabled?'可自选播放时机':'沿用原动作')+
+      (el.installVariants.hidden?'':report.rows.ctAnimVariants.auto?' · 生成时自动添加动作脚本':' · 需处理 ctAnimVariants');
+    el.variantHint.title=enabled?'展开下方设置，选择每个环节要播放的动作':'选「手动设置」即可更换导航、点播和互动动作';
   }
   el.installVariants.onclick=()=>installScript('ctAnimVariants');
   el.variantMode.onchange=()=>{state.variantMode=el.variantMode.value;refresh();if(!el.navRules.hidden)el.navRules.open=true;};
@@ -526,20 +572,20 @@ function mount() {
       div.className=r.group?'row ct-variation':'row';
       const key=document.createElement(r.custom?'input':'span');
       if (r.custom) {
-        key.placeholder='自定义状态';key.value=r.key;
+        key.placeholder='如 挥手';key.title='可填中文，如挥手。多段同类动作可命名为挥手、挥手_1、挥手_2。';key.value=r.key;
         key.oninput=()=>{r.key=key.value.trim();renderMotionOptions();refresh();};
       } else key.textContent=r.key;
       if(!r.custom){
-        const label=({idle:'待机',walk:'行走',run:'跑步',explain:'讲解',stop:'到达',start:'入场',think:'思考',listen:'倾听'})[r.key];
-        if(typeof label==='string'){
+        const label=actionName(r.key);
+        if(label!==r.key){
           const english=document.createElement('small');
           english.textContent=r.key+(groups[r.key]?' × '+groups[r.key].length:'');key.textContent=label;key.append(english);
         }
-      }else key.setAttribute('aria-label','自定义状态名');
+      }else key.setAttribute('aria-label','新动作名称');
       const sel=document.createElement('select');
       sel.setAttribute('aria-label',r.key+' 动画');
       addOption(sel,'请选择动画',0);
-      if (r.key!=='idle' && !r.custom && !r.group) addOption(sel,'跟随 idle','idle');
+      if (r.key!=='idle' && !r.custom && !r.group) addOption(sel,'借用待机动画','idle');
       for (const a of c.clips) addOption(sel,a.name+'  ·  #'+a.id,a.id,c.path(a));
       sel.value=r.fallback?'idle':String(r.id);
       function assign(v) {
@@ -568,7 +614,7 @@ function mount() {
       if (!r.custom && !r.group) {
         const plus=document.createElement('button');
         plus.className='ct-add-variant';plus.innerHTML=icon('plus');
-        plus.title='添加 '+r.key+' 变体';plus.setAttribute('aria-label',plus.title);
+        plus.title='给「'+actionName(r.key)+'」再加一段动画';plus.setAttribute('aria-label',plus.title);
         plus.onclick=()=>{
           const added=addVariant(s.rows,r);
           renderRows();refresh();
@@ -579,7 +625,7 @@ function mount() {
       }
       if (!BASE.includes(r.key) || r.custom) {
         const del=document.createElement('button');
-        del.innerHTML=icon('close');del.title='移除此状态';del.setAttribute('aria-label','移除 '+(r.key||'自定义动作'));
+        del.innerHTML=icon('close');del.title='移除这个动作';del.setAttribute('aria-label','移除 '+(r.key||'自定义动作'));
         del.onclick=()=>{
           s.rows=s.rows.filter(row=>row!==r && (r.custom || row.group!==r.key));
           renderRows();refresh();
@@ -655,7 +701,7 @@ function mount() {
     el.autoExplain.disabled=!canExplain(s);
     el.autoExplain.checked=!!s.autoExplain && canExplain(s);
     el.explainHint.textContent=!canExplain(s)?'请先为讲解绑定独立的 talk 或 explain 动画。':
-      s.autoExplain?'根据音槽状态从待机切到讲解，停音后回待机。若业务已经发送 explain 和 idle，建议关闭。':'业务只发送 assistant_say 时可开启。已发送 explain 和 idle 时可继续由助手控制。';
+      s.autoExplain?'待机时播放录音，角色自动做讲解动作，播完后回到待机。已安排好动作时建议关闭。':'只播放录音、角色没有跟着做动作时，可以开启此项。';
     el.voiceModes.hidden=!voice||pending;
     el.eyeOptions.hidden=!voice||pending;
     el.basis.classList.toggle('warn',pending||needsReview(s)&&!s.artChecked);
@@ -730,10 +776,15 @@ function mount() {
   function refresh() {
     const s=state;
     if (!s || disposed || busy) return;
-    const c=s.catalog;
-    analyze(s);flowView(s);motionSummary(s);
+    if(s.auditOnly){
+      el.generate.disabled=true;
+      status(api.same(s)?'检查当前工程 · 选择角色目录后可继续配置':'场景已更换，请重新打开');
+      return;
+    }
+    const c=s.catalog,report=api.dependencies.inventory();
+    analyze(s);flowView(s);motionSummary(s,report);
     const art=s.workflow==='art',voice=s.workflow==='voice';
-    const modern=advanced(s),driver=api.driverStatus();
+    const modern=advanced(s),driver=report.rows.ctMouthDriver;
     const features=facePolicy(s);
     el.angles.hidden=el.facing.value!=='custom';
     el.orientation.textContent='子节点旋转 ('+modelRotation(s.params).join(', ')+')°，使模型面向父节点的 −Z。';
@@ -741,7 +792,9 @@ function mount() {
     el.lip.checked=features.lip;
     el.blink.disabled=!features.eyes;
     el.blink.checked=features.blink;
-    el.installBlink.hidden=!features.blink||api.driverStatus('blinkEyes').ready;
+    el.blinkHint.textContent=features.eyes?'标准版依赖 Tween，首次延迟 4 秒，眨眼时长 0.1 秒，间隔 4 秒。已有手 K 眨眼时可关闭。':'标准眨眼需要首个 Morph 实例同时包含左右眼通道。';
+    el.installBlink.hidden=!features.blink||report.rows.blinkEyes.ready;
+    el.installBlink.textContent=report.rows.blinkEyes.auto?'提前安装眨眼脚本':'核对眨眼脚本';
     el.installBlink.title='在 Scripts 目录创建或解析 BlinkEyes.js，保留已有源码';
     el.soundOption.hidden=!features.standard;
     el.realtime.disabled=!features.lip;
@@ -758,9 +811,10 @@ function mount() {
     el.legacyLip.hidden=true;
     el.legacyRepair.hidden=!voice||modern;
     el.install.hidden=!modern||driver.ready;
+    el.install.textContent=driver.auto?'提前安装口型脚本':'核对口型脚本';
     el.install.title='单独创建并解析 Scripts/ctMouthDriver.js，已存在的源码不会被覆盖';
     el.driverInfo.hidden=!modern;
-    el.driverInfo.textContent=driver.ready?'✓ ctMouthDriver #'+driver.id:'缺少 ctMouthDriver · 安装会写入 Scripts';
+    el.driverInfo.textContent=driver.ready?'✓ ctMouthDriver #'+driver.id:driver.auto?'生成时自动补齐 ctMouthDriver':driver.message;
     el.driverInfo.className='grow '+(driver.ready?'ok':'warn');
     if (!voice) {
       el.audioHint.textContent=art?'保留语音播放和助手。不添加实时口型 SOUND 或 blinkEyes。':'识别完成后显示脚本方案。';
@@ -789,11 +843,11 @@ function mount() {
       used.add(r.id);
       row.children[4].disabled=!modern||art;
       row.children[5].disabled=!r.id;
-      info.textContent=r.ambiguous?'多个候选':!r.id?'待指定':r.fallback?'跟随 idle':r.fromFile?'FBX 来源':r.alias?'别名匹配':r.manual?'手动指定':'已匹配';
+      info.textContent=r.ambiguous?'请选一段':r.fallback?'借用待机':!r.id?'待选择':r.fromFile?'按文件名匹配':r.alias?'按别名匹配':r.manual?'手动选择':'已匹配';
       info.className=!r.id?'bad':r.fallback||r.alias?'warn':'ok';
     });
     const unused=c.clips.filter(a=>!used.has(a.id));
-    el.unused.textContent=el.unused.title='未分配 '+unused.length+' 个  '+unused.map(x=>x.name).join('、');
+    el.unused.textContent=el.unused.title='未使用的动画 '+unused.length+' 个  '+unused.map(x=>x.name).join('、');
     el.shapes.replaceChildren();
     if (s.shapes) {
       for (const k of SHAPES) {
@@ -820,7 +874,12 @@ function mount() {
     });
     renderConflicts(s,conflicts);
     el.generate.textContent=conflicts.length?'核对并生成':'生成数字人';
-    errors.unshift(...api.environment(s));
+    const dependencyErrors=features.order.map(n=>report.rows[n]).filter(r=>!r.ready&&!r.auto).map(r=>r.message);
+    const pending=features.order.filter(n=>report.rows[n].auto);
+    if(pending.length)warnings.push('生成时自动安装或解析 '+pending.join('、'));
+    for(const r of Object.values(report.rows))if(r.code==='duplicate'&&!features.order.includes(r.name))
+      warnings.push(r.message+'（本次未使用，可在工程依赖中核对）');
+    errors.unshift(...api.environment(s,report));
     if(art && s.sourceId && conflicts.some(a=>a.type==='template'&&a.id!==s.sourceId &&
       ['overwrite','backup','remove'].includes(s.choices[a.id]?.action)))errors.unshift('使用其他面部表现来源时请填写新的模板名');
     el.report.hidden=false;
@@ -836,7 +895,13 @@ function mount() {
 
     el.report.className='report '+(errors.length||warnings.length?'':'ok');
     el.generate.disabled=!!errors.length || !!loading || !!trackCheck;
-    const hint=markIssues(s,errors,conflicts);
+    const hint=markIssues(s,errors,conflicts,dependencyErrors);
+    const optional=Object.values(report.rows).filter(r=>r.code==='duplicate'&&!features.order.includes(r.name));
+    if(optional.length){
+      const tab=tabs.find(t=>t.dataset.tab==='dependencies'),badge=tab.querySelector('.ct-count');
+      badge.hidden=false;badge.textContent=dependencyErrors.length+optional.length;
+      tab.title=optional.map(r=>r.message).join(' · ');
+    }
     status(loading?'正在检查模型…':trackCheck?'正在检查动画…':errors.length?
       hint+'  ›':warnings.length?'检查通过，'+warnings.length+' 条提示  ›':'检查通过  ›',loading||trackCheck?'':errors.length?'warn':'ok');
   }
@@ -848,7 +913,7 @@ function mount() {
       const t=plan.find(p=>p.asset.type==='template' && p.action!=='rename');
       const n=t?api.instances(t.asset.id):0;
       el.reviewText.textContent=[el.scene.textContent,el.output.textContent,
-        api.driverStatus('ctAnimVariants').ready?'挂载 ctAnimVariants':'安装并挂载 Scripts/ctAnimVariants.js',el.instancePath.textContent,workflows[state.workflow],summary(plan),
+         '将核验并挂载 '+facePolicy(state).order.join(' → ')+'，缺失的内置脚本会自动安装。',el.instancePath.textContent,workflows[state.workflow],summary(plan),
         n?'更新当前场景的关联实例，Root 下已有 '+n+' 个直属实例，不重复创建。':'在当前场景 Root 下新增一个直属实例，保留已有实例的层级。',
         removal?'删除不可撤销。将检查其他场景及资源引用，验证新资源后再删除旧 ID。':''
       ].filter(Boolean).join('\n\n');
@@ -871,7 +936,7 @@ function mount() {
       if (disposed) return;
       status('生成成功 · '+result.name+'  #'+result.id,'ok');
       el.checkCount.textContent='';
-      el.report.textContent='模板 #'+result.id+' · 状态机 #'+result.stateId+' · '+result.count+' 个动作 · '+result.scripts+' 个脚本\n'+
+      el.report.textContent='模板 #'+result.id+' · 状态机 #'+result.stateId+' · '+result.count+' 个动作 · '+result.scripts+' 个脚本 · 已验证挂载、顺序及引用\n'+
         (state.workflow==='art'?'美术动画，原始资源已保留':advanced(state)?MODES[state.mouthDriveMode]+'，原动画已保留':'已处理 '+result.repaired+' 段口型冲突')+'。请在 TinyApp 验证运行效果。';
       el.report.className='report ok';el.result.hidden=false;el.cancel.textContent='完成';
       if (result.backups?.length) el.report.textContent+=' 已保留 '+result.backups.map(x=>x.name+' #'+x.id).join('、');
