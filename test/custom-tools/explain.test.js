@@ -18,7 +18,7 @@ function hook(){
 test('B 仅在独立讲解动作可用时启用联动',()=>{
   const s={rows:[{key:'idle',id:1},{key:'explain',id:2}],shapes:{names:[]},evidence:{jaw:false},params:defaults};
   chooseWorkflow(s,'art');expect(s.autoExplain).toBe(true);
-  expect(components(s,11,'child',()=>({})).script.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctExplainOnSpeech']);
+  expect(components(s,11,'child',()=>({})).script.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctAnimVariants']);
   s.autoExplain=false;expect(facePolicy(s).autoExplain).toBe(false);
   s.rows[1].id=1;chooseWorkflow(s,'art');expect(canExplain(s)).toBe(false);
   s.evidence.jaw=true;s.rows[1].id=2;chooseWorkflow(s,'voice');expect(s.autoExplain).toBe(false);

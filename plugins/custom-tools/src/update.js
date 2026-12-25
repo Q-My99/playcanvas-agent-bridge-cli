@@ -14,7 +14,7 @@ function mergeModel(old,parts) {
   const scripts=c.script?.scripts||{};
   const originalSlots=scripts.sdsAudioPlayer?.attributes?.slots;
   if (originalSlots?.length) parts.script.scripts.sdsAudioPlayer.attributes.slots=copy(originalSlots);
-  const managed=['sdsAudioPlayer','sdsAssistant','sdsLipSync','ctMouthDriver','blinkEyes','ctExplainOnSpeech'];
+  const managed=['sdsAudioPlayer','sdsAssistant','sdsLipSync','ctMouthDriver','blinkEyes','ctExplainOnSpeech','ctAnimVariants'];
   const wasLip=!!scripts.sdsLipSync;
   for (const name of managed) delete scripts[name];
   const extra=(c.script?.order||[]).filter(name=>!managed.includes(name));
@@ -209,7 +209,7 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
     writable();
     validateChoices(assets,plan.filter(p=>keepsId(p.action)));
     progress('更新动画状态机');
-    const graphData=graph(s.rows);
+    const graphData=graph(s.rows,s.blend,s.pairs);
     const state=gi && keepsId(gi.action)?oldG:await upload('animstategraph',graphName(s),graphData,s.catalog.graphFolder.id);
     if (state===oldG) change(state,'data',graphData);
     const stateId=idOf(state),next=preserve?copy(templateData):{entities:{}};

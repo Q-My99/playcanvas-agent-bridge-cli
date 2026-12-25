@@ -1,0 +1,35 @@
+.custom-tools-anim-bar{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 6px;flex:none;
+  margin:7px 3px 3px;border-radius:4px;background:#273437;overflow:hidden
+}
+.custom-tools-anim-section{
+  appearance:none;display:flex;align-items:center;gap:8px;min-width:0;
+  margin:0;padding:7px 9px;border:0;background:transparent;color:#e2edef;cursor:pointer;
+  font:600 12px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;text-align:left;white-space:nowrap
+}
+.custom-tools-anim-section span{
+  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:#a9bfc0;
+  font-weight:400;font-size:11px;line-height:1.5
+}
+.custom-tools-anim-section:before{content:"";height:12px;width:3px;background:#57c8c0;border-radius:2px}
+.custom-tools-anim-section:after,.custom-tools-anim-choice summary:after{
+  content:"";width:6px;height:6px;border-right:1.5px solid #a8c5c6;border-bottom:1.5px solid #a8c5c6;
+  transform:rotate(45deg);margin:-3px 3px 0 auto;flex:none
+}
+.custom-tools-anim-section[aria-expanded=false]:after,
+.custom-tools-anim-choice:not([open]) summary:after{transform:rotate(-45deg);margin-top:0}
+.custom-tools-anim-section:hover{background:#223033;color:#fff}
+.custom-tools-anim-bar:has(+.pcui-hidden),.custom-tools-anim-original,.custom-tools-anim-folded{display:none!important}
+.custom-tools-anim-choice{
+  box-sizing:border-box;min-width:0;min-height:24px;flex:1 1 0;margin:0 0 0 6px;padding:2px 6px;
+  border:1px solid #ffffff16;border-radius:3px;background-color:#273437;color:#c5d2d4;
+  font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;cursor:pointer;color-scheme:dark
+}
+.custom-tools-anim-choice:disabled{opacity:.55;cursor:default}
+.custom-tools-anim-section:focus-visible,.custom-tools-anim-choice:focus-visible{outline:1px solid #61d5cb}
+.custom-tools-anim-choice.custom-tools-unbound{color:#ffc085}
+.pcui-label-group:has(>.custom-tools-anim-choice[open]){height:auto;align-items:flex-start}
+details.custom-tools-anim-choice{max-height:210px;overflow:auto;scrollbar-width:thin}
+.custom-tools-anim-choice summary{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}
+.custom-tools-anim-choice label{display:flex;align-items:center;gap:6px;cursor:pointer;padding:3px 0}
+.custom-tools-anim-choice input{margin:0;accent-color:#56b8ad}

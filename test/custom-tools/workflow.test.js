@@ -21,13 +21,13 @@ test('双匹配时不能默认覆盖美术；选择 B 保留原曲线，选择 A
   expect(s.repair).toBe(false);
   s.mouthConfig=mouthConfig(s,s.rows,s.evidence.analysis);
   const c=components(s,8,'g',()=>({}));
-  expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctMouthDriver']);
+  expect(c.script.order).toEqual(['sdsAudioPlayer','sdsAssistant','ctMouthDriver','ctAnimVariants']);
   expect(JSON.parse(c.script.scripts.ctMouthDriver.attributes.profileV1).states[0].mode).toBe('animation');
   expect(c.anim.animationAssets['Base:explain'].asset).toBe(2);
   expect(c.sound).toBeUndefined();
   chooseWorkflow(s,'voice',true);
   expect(s.repair).toBe(true);
-  expect(facePolicy(s).order).toEqual(['sdsAudioPlayer','sdsAssistant','sdsLipSync','blinkEyes']);
+  expect(facePolicy(s).order).toEqual(['sdsAudioPlayer','sdsAssistant','sdsLipSync','blinkEyes','ctAnimVariants']);
 });
 test('恒为零、恒定非零或只有眨眼都不算手 K 张嘴，带有 mouth 材质也不误判',async()=>{
   for (const s of [await fixture(['jawOpen'],'weight.0',[0,0,0]),await fixture(['jawOpen'],'weight.0',[.3,.3,.3]),
@@ -45,7 +45,7 @@ test('没有表情或只有非嘴部表情一律走 B，贴图名不是播放证
     expect(workflowErrors(s)).toHaveLength(1);
     s.artChecked=true;
     expect(workflowErrors(s)).toEqual([]);
-    expect(facePolicy(s).order).toEqual(['sdsAudioPlayer','sdsAssistant']);
+    expect(facePolicy(s).order).toEqual(['sdsAudioPlayer','sdsAssistant','ctAnimVariants']);
   }
 });
 test('嘴部骨骼运动和 UV 切帧会提示，不会改为语音或当作 jawOpen',async()=>{
