@@ -17,8 +17,9 @@
     },
     "plugins/custom-tools": {
       "name": "pcbridge-plugin-custom-tools",
-      "version": "1.7.0",
+      "version": "1.8.1",
       "devDependencies": {
+        "acorn": "8.18.0",
         "pinyin-pro": "3.29.5",
       },
     },

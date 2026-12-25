@@ -1,3 +1,4 @@
+import {coreScripts} from './script-fixture.js';
 import source from '../../plugins/custom-tools/runtime/ctAnimVariants.js' with {type:'text'};
 const controlAttrs=Object.fromEntries([...source.matchAll(/CtAnimVariants\.attributes\.add\('[^']+',(\{.*\})\);/g)].map(m=>{const a=JSON.parse(m[1]);return [a.name,a];}));
 import {test,expect} from 'bun:test';
@@ -109,7 +110,8 @@ function fixture() {
   tree.set('root',entities.root);
   const g={assets,entities,selection:{set:()=>log.push('select')},schema:{components:{getDefaultData:()=>({})}},branchId:'main'};
   const config={project:{id:145437},scene:{id:177376}};
-  const editor={api:{globals:g},call:(k,name)=>k==='permissions:write'?true:{get:key=>key==='id'?92:name==='ctAnimVariants'?controlAttrs:true}};
+  const registered=observer({id:92,type:'script',data:{scripts:{...coreScripts(),ctAnimVariants:{attributes:controlAttrs}}}});
+  const editor={api:{globals:g},call:(k,name)=>k==='permissions:write'?true:k==='assets:scripts:assetByScript' && registered.get('data.scripts.'+name)?registered:null};
   const api=bridge(editor,{guid:{create:()=>crypto.randomUUID()}},{assets:{get:()=>({type:'model',resource})}},config);
   const state={...sample(),context:api.context()};
   return {state,log,assets,entities,db,config,api,g,tree,observer,editor,run:()=>api.generate(state,()=>{},()=>true)};
@@ -194,7 +196,7 @@ test('生成前复查，缺脚本时自动安装一次，后续复用',async()=>
   let registered,created=0;
   f.editor.call=(k,name,...args)=>{
     if(k==='assets:scripts:assetByScript' && name==='ctAnimVariants')return registered;
-    if(k==='scripts:parse'){registered=f.db.get(91);args[0](null);return;}
+    if(k==='scripts:parse'){registered=f.db.get(91);registered.data.data.scripts.ctAnimVariants={attributes:controlAttrs};args[0](null);return;}
     return call(k,name,...args);
   };
   f.assets.createFolder=async o=>{
@@ -208,7 +210,7 @@ test('生成前复查，缺脚本时自动安装一次，后续复用',async()=>
     expect(text).toContain("pc.createScript('ctAnimVariants')");
     created++;
     const attributes=controlAttrs;
-    const file=f.observer({...asset(91,'script',filename,[90]),file:{hash:'ok'},data:{scripts:{ctAnimVariants:{attributes}}}});
+    const file=f.observer({...asset(91,'script',filename,[90]),file:{hash:'ok'},data:{scripts:{}}});
     f.db.set(91,file);return file;
   };
   f.state.confirmed=false;

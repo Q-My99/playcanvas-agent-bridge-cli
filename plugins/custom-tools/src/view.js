@@ -15,6 +15,7 @@ const paths={
   sliders:'<path d="M3 6h4m5 0h9M3 17h10m5 0h3"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
   art:'<path d="M18 3a2.1 2.1 0 0 1 3 3l-9.5 10-3.5-3.5zM8 13c-5 0-2 5-6 7 7 2 10-1 9.3-4.2"/>',
   check:'<path d="m4 12 5 5L20 6"/>',
+  warning:'<path d="M12 5v9m0 4v1"/>',
 };
 export const icon=name=>`<svg class="ct-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
 const folderArt=`<svg class="ct-folder" viewBox="0 0 108 88" aria-hidden="true">
@@ -27,7 +28,7 @@ const folderArt=`<svg class="ct-folder" viewBox="0 0 108 88" aria-hidden="true">
   <path fill="url(#ct-front)" stroke="#a7dbff" stroke-width=".8" d="M6 35Q5 28 13 28H95Q103 28 102 35L99 69Q98 78 89 78H19Q10 78 9 69Z"/>
   <g fill="#fff" opacity=".9"><circle cx="54" cy="46" r="7"/><path d="M40 64c0-12 28-12 28 0 0 3-28 3-28 0Z"/></g>
 </svg>`;
-const pages=[['person','cube','角色与模型','角色'],['voice','sound','口型与语音','口型'],['motion','film','动画映射','动画'],['output','output','生成设置','输出']];
+const pages=[['person','cube','角色与模型','角色'],['voice','sound','口型与语音','口型'],['motion','film','动画设置','动画'],['dependencies','sliders','工程依赖','依赖'],['output','output','生成设置','输出']];
 const tabs=pages.map(([key,glyph,label,compact])=>`<button type="button" data-tab="${key}" role="tab" id="ct-tab-${key}" aria-controls="ct-pane-${key}" aria-label="${label}">
   <span class="ct-tile">${icon(glyph)}</span><span class="ct-wide">${label}</span><span class="ct-narrow">${compact}</span>
   <span class="ct-count" hidden></span></button>`).join('');
@@ -36,7 +37,18 @@ const pane=(key,title,extra='')=>`<section class="ct-pane" role="tabpanel" data-
 export const view = `
 <div class="entry">
   <button data-ui="toggle" aria-expanded="false">Custom ▾</button>
-  <button class="menu" data-ui="open" hidden>标品数字人自动化配置</button>
+  <div class="ct-menu" data-ui="menu" hidden>
+    <button class="menu" data-ui="open">标品数字人自动化配置</button>
+    <button class="menu" data-ui="testScene" title="打开 TestScene，带入选中的数字人；未选择时可稍后拖入 Template">构建测试场景</button>
+  </div>
+</div>
+<div class="ct-build-notice" data-ui="buildNotice" hidden>
+  <span class="ct-build-mark" data-ui="buildMark" aria-hidden="true"></span>
+  <div class="ct-build-copy" role="status" aria-atomic="true">
+    <div class="ct-build-heading"><strong data-ui="buildTitle"></strong><span data-ui="buildId" hidden></span></div>
+    <div data-ui="buildMessage"></div>
+  </div>
+  <button type="button" data-ui="dismissBuild" aria-label="关闭提示" title="关闭提示">${icon('close')}</button>
 </div>
 <section class="panel" role="dialog" aria-label="标品数字人自动化配置" hidden data-ui="panel" data-stage="empty">
   <header data-ui="handle">
@@ -51,6 +63,7 @@ export const view = `
         ${folderArt}
         <div class="ct-location"><strong class="ell" data-ui="path"></strong>
         <div class="muted" data-ui="count"></div></div>
+        <button data-ui="projectCheck" class="ct-link">先检查工程依赖</button>
         <button data-ui="chosen" title="在 Assets 中选中一个文件夹后点击"></button>
       </div>
     </aside>
@@ -97,7 +110,7 @@ export const view = `
             <label class="ct-field" data-ui="carrierBox" hidden>表现来源<select data-ui="carrier"></select></label>
             <label class="ct-checkline" data-ui="artReview" hidden><input data-ui="artChecked" type="checkbox">已核对原始动画、贴图脚本或静态面部</label>
             <div data-ui="speechOptions" class="ct-stack" hidden>
-              <label class="ct-switch">播放语音时自动讲解<input type="checkbox" data-ui="autoExplain"></label>
+              <label class="ct-switch">有语音时自动讲解<input type="checkbox" data-ui="autoExplain"></label>
               <div class="muted" data-ui="explainHint"></div>
               <div class="ct-events" data-ui="speechFields" hidden></div>
             </div>
@@ -111,6 +124,7 @@ export const view = `
         <div class="ct-wrap" data-ui="shapes"></div>
         <div class="ct-group" data-ui="eyeOptions">
           <div class="ct-switch"><label for="ct-blink">脚本眨眼</label><button class="ct-link" data-ui="installBlink">安装 / 解析 blinkEyes</button><input id="ct-blink" type="checkbox" data-ui="blink"></div>
+          <div class="muted" data-ui="blinkHint"></div>
           <label class="ct-switch" data-ui="soundOption">实时口型分析<input type="checkbox" data-ui="realtime"></label>
           <label class="ct-switch" data-ui="keepOption">预挂非空间 SOUND<input type="checkbox" data-ui="keepSound"></label>
         </div>
@@ -138,17 +152,17 @@ export const view = `
         <details data-ui="advanced"><summary>${icon('sliders')}高级口型参数</summary><div class="ct-group ct-number-set" data-ui="params"></div></details>
         <details><summary>${icon('graph')}组件和脚本顺序</summary><div class="report" data-ui="standardPreview"></div><p class="muted" data-ui="audioHint"></p></details>
       </section>
-      ${pane('motion','动画映射','<button class="ct-link" data-ui="rescan">'+icon('refresh')+'重新识别</button>')}
+      ${pane('motion','动画设置','<button class="ct-link" data-ui="rescan" title="重新读取角色目录，会重置当前动作选择、导航设置和单独设置的过渡。">'+icon('refresh')+'重新识别</button>')}
         <div class="ct-group ct-variant-box">
           <div class="ct-variant-options">
-            <label>事件覆盖<select data-ui="variantMode" title="自动只接管有变体的组。开启可逐项调整，关闭后由助手接收原指令。"><option value="auto">自动</option><option value="on">开启</option><option value="off">关闭</option></select></label>
-            <label>动作选择<select data-ui="variantOrder" title="每次收到指令切换一段。顺序轮换按组内次序，随机模式避开连续重复。"><option value="sequence">顺序轮换</option><option value="random">随机不连播</option></select></label>
+            <label>自定义动作播放<select data-ui="variantMode" title="自动模式在同一动作有多段动画时启用。只有一段也想更换动作时，选择手动设置。"><option value="auto">自动识别多段动画</option><option value="on">手动设置</option><option value="off">沿用原动作</option></select></label>
+            <label>多段动画怎么播<select data-ui="variantOrder" title="每次触发播放一段。可以按顺序播放，也可以随机选择，避免连续播放同一段。"><option value="sequence">顺序轮换</option><option value="random">随机轮换</option></select></label>
             <label>默认过渡（秒）<input data-ui="blend" title="状态切换时的混合秒数。0 直接切换，蓝色的自动过渡同步更新。" type="number" min="0" step="any" value="0"></label>
           </div>
           <div class="ct-variant-status"><span data-ui="variantHint" class="muted grow"></span><button class="ct-soft" data-ui="installVariants" hidden>提前安装</button></div>
-          <details><summary>按方向设置过渡</summary>
-            <div class="ct-variant-status"><b>指定方向 · 秒</b><button data-ui="allPairs" class="ct-soft">一键生成全部过渡</button></div>
-            <p class="muted">已绑定的动作两两生成双向过渡，跳过跟随项。蓝色秒数跟随默认过渡，手动设置的时间保留。</p>
+          <details><summary>设置两个动作之间的过渡</summary>
+            <div class="ct-variant-status"><b>从哪个动作切到哪个动作</b><button data-ui="allPairs" class="ct-soft">一键生成全部过渡</button></div>
+            <p class="muted">为每对动作设置来回切换的时间，跳过借用待机动画的动作。蓝色时间随默认值变化，手动填写的时间会保留。</p>
             <div data-ui="pairs"></div>
             <div class="ct-variant-status"><button data-ui="addPair" class="ct-link">＋ 添加过渡</button>
               <span class="muted grow" data-ui="pairCount"></span><button data-ui="clearAuto" class="ct-link" hidden>清除自动项</button></div>
@@ -156,29 +170,50 @@ export const view = `
             <div data-ui="blendRows" class="ct-blends"></div>
           </details>
           <details data-ui="navRules" hidden>
-            <summary>事件接收与动作覆盖</summary>
-            <p class="muted">导航动作按状态切换，助手指令按动作名播放。点各区「说明」查看来源、优先级和调用示例。</p>
+            <summary>什么时候播放哪个动作</summary>
+            <p class="muted">按导览进度更换动作，选「导航动作」。需要单独点播，选「动作点播」。点击或靠近后播放动作，选「互动动作」。</p>
             <section class="ct-event-section">
               <h3>导航动作</h3>
-              <p class="muted">同帧的导航事件和配套指令只选一次动作。接管时下一帧播放目标，关闭时沿用原动作。</p>
+              <p class="muted">每个环节可单独选择动画。不需要更换时，选「沿用原动作」。</p>
               <div data-ui="navRows" class="ct-nav-rows"></div>
             </section>
             <section class="ct-event-section">
-              <h3>助手指令</h3>
+              <h3>动作点播</h3>
               <div class="ct-events" data-ui="eventSources"></div>
             </section>
             <section class="ct-event-section">
-              <h3>自定义事件</h3>
+              <h3>互动动作</h3>
               <div class="ct-events" data-ui="customFields"></div>
             </section>
           </details>
         </div>
+        <details class="ct-import-help">
+          <summary>怎么添加新动画？</summary>
+          <p class="muted">先把动画文件导入当前角色的 Assets 文件夹。展开 FBX 后，将里面的动画拖到「播放的动画」一栏，也可以直接从下拉列表选择。</p>
+          <p class="muted"><b>再加一段待机</b>　点待机行右侧的「＋」，选择另一段动画。文件命名为 待机、待机_1、待机_2 或 idle、idle_1、idle_2 时，工具可自动分组。</p>
+          <p class="muted"><b>添加挥手动作</b>　点「添加新动作」，填入「挥手」并选好动画。若要点击后挥手，请在「互动动作」中填写项目已有的互动名称并选择「挥手」。</p>
+          <p class="muted">导入后列表里还没有新文件时，点「重新识别」。这会重置当前的动画选择、导航动作和单独设置的过渡，建议先导入全部文件。</p>
+        </details>
         <div class="ct-motion" data-ui="motionTable">
-          <div class="row head"><span>状态</span><span>动画资源</span><span>循环</span><span>识别结果</span><span>口型策略</span><span>定位</span></div>
+          <div class="row head"><span>动作名称</span><span>播放的动画</span><span>循环</span><span>识别结果</span><span>口型方式</span><span>定位</span></div>
           <div data-ui="rows"></div>
         </div>
-        <div class="ct-between"><button data-ui="add" class="ct-soft">${icon('plus')}添加动画</button><span class="muted ell" data-ui="unused"></span></div>
-        <p class="muted">点状态右侧的 ＋ 添加同组变体。可从 Assets 拖入动画替换，定位图标可打开资源目录。</p>
+        <div class="ct-between"><button data-ui="add" class="ct-soft">${icon('plus')}添加新动作</button><span class="muted ell" data-ui="unused"></span></div>
+        <p class="muted">同一动作有多段动画时，点该行的「＋」。新增挥手等独立动作，点「添加新动作」，填写动作名，再从 Assets 拖入动画。</p>
+      </section>
+      ${pane('dependencies','工程依赖','<button class="ct-link" data-ui="depRescan">'+icon('refresh')+'重新检测</button>')}
+        <div class="ct-group ct-dep-box">
+          <b data-ui="depSummary"></b>
+          <div class="ct-dep-line">
+            <button data-ui="depRepair" class="ct-soft">一键补齐所需脚本</button>
+            <button data-ui="depRuntime">导入团队运行库…</button>
+            <input type="file" hidden data-ui="depFile" accept=".js">
+          </div>
+          <div data-ui="depNote" role="status"></div>
+        </div>
+        <div data-ui="depReview" class="ct-dep-review" hidden></div>
+        <div data-ui="depList" class="ct-dep-list"></div>
+        <p class="muted">仅补齐缺失脚本和待解析项，不覆盖项目定制。备份为同目录 TXT 资源，不参与脚本注册。生成时按角色需求自动检查。</p>
       </section>
       ${pane('output','生成设置')}
         <div class="ct-group ct-paths">

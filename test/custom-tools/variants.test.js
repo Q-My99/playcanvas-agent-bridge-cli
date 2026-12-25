@@ -7,6 +7,17 @@ import {components,defaults,graph,mapping,resolveRows} from '../../plugins/custo
 import {addVariant,variantPlan,variantAttributes,eventErrors,eventDefaults} from '../../plugins/custom-tools/src/variants.js';
 import {completePairs,transitionTable,transitionErrors} from '../../plugins/custom-tools/src/transitions.js';
 
+test('中文动作名区分整组与单段，隐藏内部文件编号，保留美术命名',()=>{
+  const groups={idle:['idle','idle_2']};
+  expect(actionLabel('idle',groups)).toBe('待机（整组） · idle');
+  expect(actionLabel('idle_2',groups,'抬头看')).toBe('待机 2 · 抬头看 · idle_2');
+  expect(actionLabel('start',{},'CTJawFree_123_abc')).toBe('入场 · start');
+  expect(actionLabel('挥手_1')).toBe('挥手_1');
+  expect(captions.customEvent.title).toBe('互动名称');
+  expect(interactionHint({customEnabled:true,customEntity:false,customEvent:'guide:wave',customTarget:'wave'})).toContain('只响应全场通知');
+  expect(interactionHint({customEnabled:false})).toBe('');
+});
+
 const make=(...names)=>mapping(names.map((name,i)=>({name,id:1+i})));
 const sample=()=>({rows:make('idle','Idle_2','idle_1','walk','Walk-1','run','talk','talk_1','start','start2'),params:defaults});
 test('编号排序，别名、FBX、重复候选和无主片段的组',()=>{
@@ -221,3 +232,4 @@ test('分区摘要体现来源、筛选与导航开关，说明不改变配置',
   expect(sectionSummary('receiveAssistant',{...attrs,assistantActions:''})).toContain('全部动作');
   expect(sectionSummary('receiveAssistant',{...attrs,receiveAssistant:false})).toBe('沿用原助手');
 });
+import {actionLabel,captions,interactionHint} from '../../plugins/custom-tools/src/animation-names.js';

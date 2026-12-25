@@ -33,3 +33,7 @@ details.custom-tools-anim-choice{max-height:210px;overflow:auto;scrollbar-width:
 .custom-tools-anim-choice summary{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}
 .custom-tools-anim-choice label{display:flex;align-items:center;gap:6px;cursor:pointer;padding:3px 0}
 .custom-tools-anim-choice input{margin:0;accent-color:#56b8ad}
+.custom-tools-interaction-tip{margin:2px 4px 6px;padding:6px 9px;border-left:2px solid #57c8c0;background:#253539;color:#c4dedf;font:12px/1.6 "Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
+.custom-tools-anim-inactive,.custom-tools-interaction-tip[hidden]{display:none!important}
+.custom-tools-anim-guide .custom-tools-guide-extra{grid-column:1/-1}
+.custom-tools-call-examples summary{font-size:12px;color:var(--ct-guide-accent);cursor:pointer}

@@ -1,3 +1,4 @@
+import {verifyModel} from './verify.js';
 import {components,graph,graphName,modelRotation} from './core.js';
 import {fingerprint,keepsId,suggest} from './conflicts.js';
 
@@ -228,6 +229,7 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
     const template=ti && keepsId(ti.action)?oldT:await upload('template',s.name,next,templateDir);
     const id=idOf(template);
     if (template===oldT) change(template,'data',next);
+    const verifiedLinks=[];
     for(const {root,child,childId} of links) {
       writable();
       if (entities.get(childId)!==child || root.get('template_id')!=idOf(oldT)) throw Error('场景实例已变化');
@@ -235,6 +237,7 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
       if (root.get('name')===templateData.entities[rootKey].name) change(root,'name',rootData.name);
       for(const field of ['rotation','scale']) if(same(child.get(field),prior[field])) change(child,field,model[field]);
       const merged=mergeModel(child.get('components'),partsFor(stateId,childId));
+      verifiedLinks.push({child,childId,merged});
       for (const key of ['model','anim','script','sound']) if(merged[key]) change(child,'components.'+key,merged[key]);
       if (!merged.sound && child.get('components.sound')) change(child,'components.sound',undefined);
       if (template!==oldT) change(root,'template_id',id);
@@ -251,6 +254,14 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
         entities.get(root.get('resource_id'))!==root || template.get('path')?.at(-1)!==templateDir)
       throw Error('请核对当前场景 Root 下的实例及 template 目录');
     if (!same(template.get('data'),next)||!same(state.get('data'),graphData)) throw Error('资源已变更，已停止处理');
+    verifyModel(template.get('data.entities.'+childKey+'.components'),model.components,childKey,'模板');
+    for(const {child,childId,merged} of verifiedLinks)
+      verifyModel(child.get('components'),merged,childId,'关联实例 '+childId);
+    if(!linked.includes(root)){
+      const entry=Object.entries(root.get('template_ent_ids')||{}).find(([,key])=>key===childKey);
+      if(!entry)throw Error('新实例缺少 Model 映射');
+      verifyModel(entities.get(entry[0])?.get('components'),model.components,entry[0],'新实例');
+    }
     if (removals.length) {
       checkLocal(g,removedIds);
       const targets=removals.map(item=>{

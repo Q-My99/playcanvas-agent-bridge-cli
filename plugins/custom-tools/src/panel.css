@@ -150,6 +150,9 @@
 .custom-tools-host .panel .row small{font-size:11px;color:var(--gray);display:block;line-height:1.3}
 .custom-tools-host .panel .ct-motion:not(.ct-strategies) .row{grid-template-columns:minmax(80px,1fr) minmax(110px,2.1fr) 44px minmax(76px,1.15fr) 30px 26px}
 .custom-tools-host .panel .ct-motion:not(.ct-strategies) .row>:nth-child(5){display:none}
+.custom-tools-host .panel .ct-import-help{margin:6px 0 10px;font-size:12px;line-height:1.6}
+.custom-tools-host .panel .ct-import-help summary{color:var(--blue);cursor:pointer}
+.custom-tools-host .panel .ct-import-help p{margin:6px 0;white-space:normal}
 .custom-tools-host .panel .ct-motion .row>:first-child{min-width:0;overflow-wrap:anywhere}
 .custom-tools-host .panel .ct-paths>div{display:flex;align-items:center;gap:12px}
 .custom-tools-host .panel .ct-paths svg{width:19px;height:19px;color:var(--blue)}
@@ -365,4 +368,66 @@
 @container ct-page (max-width:360px){
   .custom-tools-host .panel .custom-tools-anim-guide{grid-template-columns:1fr;gap:2px}
   .custom-tools-host .panel .custom-tools-anim-guide dd+dt{margin-top:6px}
+}
+.custom-tools-host .panel [data-tab=dependencies] .ct-tile{background:linear-gradient(145deg,#4dbac4,#11858d)}
+.custom-tools-host .panel:not([data-stage=empty]) [data-ui=projectCheck],
+.custom-tools-host .panel[data-stage=audit] :is(nav,[data-ui=generate]){display:none}
+.custom-tools-host .panel .ct-dep-line{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.custom-tools-host .panel .ct-dep-box>b{display:block}
+.custom-tools-host .panel .ct-dep-box>:not([hidden]){min-height:0}
+.custom-tools-host .panel .ct-dep-asset,.custom-tools-host .panel .ct-dep-note,.custom-tools-host .panel .ct-dep-list,.custom-tools-host .panel .ct-dep-review{overflow-wrap:anywhere;user-select:text}
+.custom-tools-host .panel .ct-dep-list details{padding:0 12px 10px;border:1px solid var(--separator);border-radius:10px;background:var(--group);margin:6px 0}
+.custom-tools-host .panel .ct-dep-list details:not([open]){padding-bottom:0}
+.custom-tools-host .panel .ct-dep-list summary{gap:8px;flex-wrap:wrap;padding:10px 0}
+.custom-tools-host .panel .ct-dep-list summary small{font-weight:400;margin-right:auto}
+.custom-tools-host .panel .ct-dep-list summary:after{margin-left:2px}
+.custom-tools-host .panel .ct-dep-list summary span,.custom-tools-host .panel .ct-dep-note,.custom-tools-host .panel .ct-dep-asset{font-size:12px}
+.custom-tools-host .panel .ct-dep-list summary span.info{color:var(--blue)}
+.custom-tools-host .panel .ct-dep-list p{margin:3px 0 7px;font-size:12px}
+.custom-tools-host .panel .ct-dep-refs{color:#cdd9e5;max-height:90px;overflow:auto}
+.custom-tools-host .panel .ct-dep-asset{background:#0002;border-radius:8px;padding:9px;margin-top:7px;line-height:1.6}
+.custom-tools-host .panel .ct-dep-asset strong{flex-basis:140px}
+.custom-tools-host .panel .ct-dep-asset code{display:block;margin:3px 0;font-size:11px}
+.custom-tools-host .panel .ct-dep-asset button{height:25px;font-size:12px}
+.custom-tools-host .panel .ct-dep-review{margin-top:10px;padding:12px;border:1px solid #f4b04b77;border-radius:10px}
+.custom-tools-host .panel .ct-dep-review p{max-height:180px;overflow:auto;white-space:pre-wrap;margin:7px 0}
+@container ct-window (max-width:600px){
+  .custom-tools-host .panel .ct-wide{display:none}
+  .custom-tools-host .panel .ct-narrow{display:block}
+}
+.custom-tools-host .panel .ct-dep-list details.ct-dep-compare{background:#22252b;border:0;margin:9px 0}
+.custom-tools-host .panel .ct-dep-compare>div{overflow:auto;max-height:170px}
+.custom-tools-host .panel .ct-dep-compare table{width:100%;font-size:12px;text-align:left;border-collapse:collapse}
+.custom-tools-host .panel .ct-dep-compare :is(td,th){padding:5px 8px 5px 0;min-width:92px;border-top:1px solid var(--separator)}
+.custom-tools-host .panel .ct-dep-compare td:first-child{color:var(--blue)}
+.custom-tools-host .entry .ct-menu{display:grid;border-radius:6px;overflow:hidden;box-shadow:0 6px 18px #0005}
+.custom-tools-host .entry .ct-menu button{box-shadow:none;border-bottom:1px solid #ffffff12;text-align:left}
+.custom-tools-host .entry .ct-menu button:hover{background:#405155}
+/* Size to the viewport, independently of the narrow Custom toolbar button. */
+.custom-tools-host .ct-build-notice{
+  --accent:#63dfba;--mark:#1c413a;
+  position:absolute;top:82px;left:8px;width:min(336px,calc(100% - 16px));pointer-events:auto;
+  display:grid;grid-template-columns:24px minmax(0,1fr) 24px;align-items:start;gap:10px;
+  background:#242c31;border:1px solid #ffffff1f;border-radius:10px;padding:12px 10px 13px 14px;
+  box-shadow:0 6px 20px #0004,0 2px 5px #0002;white-space:normal;text-align:left
+}
+.custom-tools-host .entry:has(.ct-menu:not([hidden]))+.ct-build-notice{display:none}
+.custom-tools-host .ct-build-notice[data-state=error]{--accent:#ffaaa4;--mark:#522f34}
+.custom-tools-host .ct-build-notice[data-state=busy]{--accent:#92caff;--mark:#233f58}
+.custom-tools-host .ct-build-mark,.custom-tools-host .ct-build-notice button{
+  width:24px;height:24px;display:grid;place-items:center;border-radius:50%;background:var(--mark);color:var(--accent)
+}
+.custom-tools-host .ct-build-notice .ct-icon{display:block;width:16px;height:16px}
+.custom-tools-host .ct-build-mark .ct-icon{stroke-width:2.6}
+.custom-tools-host .ct-build-heading{display:flex;align-items:center;flex-wrap:wrap;gap:3px 9px;min-height:24px}
+.custom-tools-host .ct-build-heading strong{font-size:14px;font-weight:600;line-height:20px;color:#f4f7f9}
+.custom-tools-host [data-ui=buildId]{font:11px/17px Consolas,monospace;color:#a4b2bb;white-space:nowrap}
+.custom-tools-host .ct-build-copy{min-width:0;overflow-wrap:break-word;word-break:normal}
+.custom-tools-host [data-ui=buildMessage]{font-size:12px;line-height:19px;margin-top:3px;color:#c1cdd4;user-select:text;max-height:144px;overflow:auto;scrollbar-width:thin}
+.custom-tools-host .ct-build-notice button{color:#a6b4bc;border:0;border-radius:5px;cursor:pointer;padding:0;background:transparent}
+.custom-tools-host .ct-build-notice button:hover{color:white;background:#ffffff14}
+.custom-tools-host .ct-build-notice button:focus-visible{outline:2px solid var(--accent)}
+@media(prefers-reduced-motion:no-preference){
+  .custom-tools-host .ct-build-notice[data-state=busy] .ct-icon{animation:ct-build-spin 1.2s linear infinite}
+  @keyframes ct-build-spin{to{transform:rotate(360deg)}}
 }
