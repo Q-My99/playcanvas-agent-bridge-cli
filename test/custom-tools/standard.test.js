@@ -68,7 +68,7 @@ test('内置标准脚本与模板默认值一致，Tween 驱动双眼并响应�
   function Blink(){}
   const defaults={},handlers={},writes=[],steps=[];
   Blink.attributes={add:(k,v)=>defaults[k]=v.default};
-  const pc={createScript:name=>{expect(name).toBe('blinkEyes');return Blink;},SineInOut:'sine'};
+  const pc={createScript:name=>{expect(name).toBe('blinkEyes');return Blink;},SineInOut:x=>x};
   vm.runInNewContext(fs.readFileSync(new URL('../../plugins/custom-tools/runtime/BlinkEyes.js',import.meta.url),'utf8'),{pc});
   const generated=build(sample(full)).script.scripts.blinkEyes.attributes;
   expect(generated).toEqual(defaults);
@@ -84,7 +84,7 @@ test('内置标准脚本与模板默认值一致，Tween 驱动双眼并响应�
     model:{model:{morphInstances:[mi]}},tween:value=>{state=value;return tween;}
   }});
   b.initialize();
-  expect(steps).toEqual([[-1,.1,'sine'],[Infinity,4],4]);
+  expect(steps).toEqual([[-1,.1,pc.SineInOut],[Infinity,4],4]);
   expect(b.shouldTalk).toBe(false);
   handlers.startTakling();expect(b.shouldTalk).toBe(true);
   handlers.stopTakling();expect(b.shouldTalk).toBe(false);
@@ -92,4 +92,64 @@ test('内置标准脚本与模板默认值一致，Tween 驱动双眼并响应�
   expect(writes).toEqual([0,1,0].flatMap(v=>[['eyeBlinkRight',v],['eyeBlinkLeft',v]]));
   handlers.destroy();expect(steps.at(-1)).toBe('stop');
   expect(handlers.startTakling).toBeUndefined();expect(handlers.stopTakling).toBeUndefined();
+});
+
+function deferredBlink(){
+  function Blink(){}
+  const defaults={},events={},listeners=new Map(),runs=[];
+  Blink.attributes={add:(name,d)=>defaults[name]=d.default};
+  const pc={createScript:()=>Blink,SineInOut:x=>x};
+  vm.runInNewContext(fs.readFileSync(new URL('../../plugins/custom-tools/runtime/BlinkEyes.js',import.meta.url),'utf8'),{pc});
+  const app={on:(name,fn)=>listeners.set(name,fn),off:(name,fn)=>{if(listeners.get(name)===fn)listeners.delete(name);}};
+  const b=Object.assign(new Blink(),defaults,{entity:{},app,on:(name,fn)=>events[name]=fn.bind(b)});
+  const tween=value=>{
+    const run={to:()=>run,repeat:()=>run,delay:()=>run,start:()=>run,
+      on:(key,fn)=>{run.frame=v=>{value.value=v;fn();};},stop:()=>run.stopped=true};
+    runs.push(run);return run;
+  };
+  const weights=new Map([['eyeBlinkRight',.15],['eyeBlinkLeft',0]]);
+  const mi={_weightMap:new Map([['eyeBlinkRight',0]]),getWeight:k=>weights.get(k),setWeight:(k,v)=>weights.set(k,v)};
+  return {b,events,mi,weights,tween,runs,listeners,pc};
+}
+test('模型、双眼和 Tween 分别延迟就绪，只启动一次，替换模型后释放旧权重',()=>{
+  const {b,mi,tween,weights,runs,pc}=deferredBlink();
+  b.initialize();b.postUpdate();
+  b.entity.model={model:null};b.postUpdate();
+  b.entity.model.model={morphInstances:[mi]};b.postUpdate();
+  b.entity.tween=tween;b.postUpdate();
+  expect(runs.length).toBe(0);
+  mi._weightMap.set('eyeBlinkLeft',1);
+  const easing=pc.SineInOut;pc.SineInOut=null;b.postUpdate();expect(runs.length).toBe(0);
+  pc.SineInOut=easing;b.postUpdate();b.postUpdate();
+  expect(runs.length).toBe(1);
+  runs[0].frame(0);b.entity.model.model=null;b.postUpdate();
+  expect(runs[0].stopped).toBe(true);
+  expect([...weights.values()]).toEqual([.15,0]);
+});
+test('眨眼中途禁用、重启、销毁会恢复眼部，过期回调和外部写入互不干扰',()=>{
+  const {b,mi,tween,weights,runs,events,listeners}=deferredBlink();
+  mi._weightMap.set('eyeBlinkLeft',1);
+  b.entity={tween,model:{model:{morphInstances:[mi]}}};
+  b.initialize();runs[0].frame(.25);
+  expect([...weights.values()]).toEqual([.75,.75]);
+  weights.set('eyeBlinkLeft',.3);
+  events.disable();b.postUpdate();runs[0].frame(0);
+  expect(runs[0].stopped).toBe(true);
+  expect([...weights.values()]).toEqual([.15,.3]);
+  expect(listeners.size).toBe(0);
+  events.enable();b.postUpdate();expect(runs.length).toBe(2);
+  runs[1].frame(0);expect([...weights.values()]).toEqual([1,1]);
+  events.destroy();runs[1].frame(.5);b.postUpdate();
+  expect(runs[1].stopped).toBe(true);
+  expect([...weights.values()]).toEqual([.15,.3]);
+  expect(listeners.size).toBe(0);expect(runs.length).toBe(2);
+});
+test('Tween 方法已注册但宿主管理器尚未创建，稍后可恢复',()=>{
+  const {b,mi,tween,runs}=deferredBlink();
+  mi._weightMap.set('eyeBlinkLeft',1);
+  b.entity={model:{model:{morphInstances:[mi]}},tween(){throw Error('not initialized');}};
+  b.initialize();
+  b.entity.tween=tween;
+  b.postUpdate(.1);expect(runs).toHaveLength(0);
+  b.postUpdate(1);expect(runs).toHaveLength(1);
 });

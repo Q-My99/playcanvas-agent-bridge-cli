@@ -27,6 +27,7 @@ function fixture() {
   function parse(a){
     const m=a.data.data.scripts={};
     for(const {name} of inspectJs(a.text).calls)m[name]=coreScripts()[name]||{attributes:structuredClone(attrs[name]||{})};
+    if(a.text.endsWith('// incompatible'))m.sdsAssistant.attributes.walkSpeed.type='string';
   }
   const io={
     read:async a=>a.text,
@@ -35,6 +36,14 @@ function fixture() {
   g.entities={list:()=>[]};
   g.assets={
     list:()=>[...db.values()],get:k=>db.get(k),
+    upload:async({filename,file,folder,preload})=>{
+      expect(preload).toBe(false);
+      log.push('script');
+      const a=add(filename,await file.text(),'script',[folder.get('id')]);
+      a.data.preload=preload;a.data.data.scripts={};
+      return a;
+    },
+    delete:async items=>{for(const a of items){log.push('delete '+a.get('id'));db.delete(a.get('id'));}},
     createFolder:async({name})=>{log.push('folder');return add(name,'','folder',[]);},
     createScript:async({filename,text})=>{log.push('script');return add(filename,text);},
     createText:async({name,text})=>{log.push('backup');return add(name,text,'text');}
@@ -141,6 +150,47 @@ test('团队运行库从本地文件补齐，检查所有注册名，缺项或�
   await f.service.installRuntime(state,file(required),required);
   expect(f.service.status('sdsAssistant').ready).toBe(true);
   expect(f.log).toEqual(['folder','script']);expect(first.text).toContain('extra');
+});
+const runtimeFile=(suffix='')=>({name:'tiny.js',text:async()=>
+  Object.keys(coreScripts()).map(n=>'pc.createScript("'+n+'");').join('\n')+suffix});
+test('属性类型错误只回滚本次导入，同名正确版本可立即重试',async()=>{
+  const f=fixture(),old=f.add('other.js','pc.createScript("other")');
+  const load=file=>f.service.installRuntime(state,file,Object.keys(coreScripts()));
+  await expect(load(runtimeFile('// incompatible'))).rejects.toThrow('walkSpeed');
+  expect(f.g.assets.list()).toEqual([old]);
+  expect(f.service.status('sdsAssistant').ready).toBe(false);
+  await load(runtimeFile());
+  expect(f.service.status('sdsAssistant').ready).toBe(true);
+  expect(f.db.get(old.data.id)).toBe(old);
+});
+test('运行库解析失败时保留已有 Scripts 目录，清理失败需报告残留资产 ID',async()=>{
+  const f=fixture(),dir=f.add('Scripts','','folder',[]);
+  f.breakParse();
+  await expect(f.service.installRuntime(state,runtimeFile(),['sdsAssistant'])).rejects.toThrow('解析失败');
+  expect(f.g.assets.list()).toEqual([dir]);
+  f.g.assets.delete=async()=>{};
+  await expect(f.service.installRuntime(state,runtimeFile('// incompatible'),['sdsAssistant'])).rejects.toThrow(/清理.*#103/);
+  expect(f.db.get(103).get('preload')).toBe(false);
+});
+test('导入回滚不删除同时加入 Scripts 的其他资源或非空目录',async()=>{
+  const f=fixture(),upload=f.g.assets.upload;
+  f.g.assets.upload=async o=>{const a=await upload(o);f.add('keep.txt','','text',[o.folder.get('id')]);return a;};
+  await expect(f.service.installRuntime(state,runtimeFile('// incompatible'),['sdsAssistant'])).rejects.toThrow('walkSpeed');
+  expect(f.g.assets.list().map(a=>a.get('name'))).toEqual(['Scripts','keep.txt']);
+});
+test('关闭导入窗口仍会回滚，脚本被他人修改时保留并提示人工核对',async()=>{
+  const f=fixture(),upload=f.g.assets.upload;
+  let cancelled=false;
+  f.g.assets.upload=async o=>{const a=await upload(o);cancelled=true;return a;};
+  await expect(f.service.installRuntime({...state,cancelled:()=>cancelled},runtimeFile(),['sdsAssistant'])).rejects.toThrow('重新扫描');
+  expect(f.db.size).toBe(0);
+  f.g.assets.upload=async o=>{
+    const a=await upload(o),get=a.get;
+    a.get=k=>k==='file.hash'&&get('data.scripts.sdsAssistant')?'edited':get(k);
+    return a;
+  };
+  await expect(f.service.installRuntime(state,runtimeFile(),['sdsAssistant'])).rejects.toThrow('脚本已被修改');
+  expect(f.g.assets.list().map(a=>a.get('name'))).toEqual(['Scripts','tiny.js']);
 });
 test('生成回读拒绝名称顺序、脚本开关、普通属性、实体引用和动画引用错误',()=>{
   const data=components({rows:mapping([{name:'idle',id:7}]),lip:true,modelId:2,params:defaults},3,'model',()=>({}));

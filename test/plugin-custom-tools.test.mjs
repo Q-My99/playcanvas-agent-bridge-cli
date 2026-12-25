@@ -17,7 +17,7 @@ test("custom-tools installs offline, pairs Launch with its Editor, and removes b
   });
   const targets = ["editor", "launch"].map((kind, i) => ({
     kind, id: `tab:${i}`, clientId: `test-${i}`, connected: true, ready: true,
-    url: `https://${kind}.example.org/`, projectId: "12", sceneId: "34", branchId: "main",
+    url: `https://example.org/${kind}/`, projectId: "12", sceneId: "34", branchId: "main",
   }));
   const pages = new Map();
   const host = new PluginHost({

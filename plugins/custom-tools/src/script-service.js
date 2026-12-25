@@ -136,13 +136,14 @@ export function scriptService(editor,destination,io=editorFiles(editor.api.globa
     });
     check(s,true);
   }
-  async function folder(s){
+  async function folder(s,onCreate){
     const roots=assets.list().filter(a=>a.get('name')==='Scripts'&&!a.get('path')?.length);
     if(roots.length>1||roots.length && roots[0].get('type')!=='folder')throw Error('请先整理根目录的 Scripts 同名资源');
     if(roots.length)return roots[0];
     if(!assets.createFolder)throw Error('缺少根目录 Scripts 文件夹');
     check(s,true);
     const created=await assets.createFolder({name:'Scripts',folder:null});
+    onCreate?.(created);
     check(s,true);
     if(created?.get('name')!=='Scripts'||created.get('path')?.length)throw Error('请核对新建的 Scripts 文件夹');
     return created;
@@ -217,10 +218,70 @@ export function scriptService(editor,destination,io=editorFiles(editor.api.globa
     const overlap=report.files.filter(f=>[f.name,f.file].some(n=>n.toLowerCase()===file.name.toLowerCase())||
       [...f.registered,...f.hints].some(n=>names.includes(n)));
     if(overlap.length)throw Error('团队文件与现有脚本同名或重复注册 '+overlap.map(f=>'#'+f.id).join('、'));
-    await create(s,file.name,text,names,()=>{
+    // createScript can throw during parsing *after* upload, without returning the new asset.
+    // Retain the upload handle before parsing and never preload an unchecked runtime.
+    if(typeof assets.upload!=='function'||typeof assets.delete!=='function')throw Error('当前编辑器不支持安全导入运行库');
+    const existing=new Set(assets.list().map(idOf));
+    const provided=runtimeNames.filter(n=>names.includes(n));
+    let newDir,script,hash;
+    const owned=a=>a && !existing.has(idOf(a)) && assets.get(idOf(a))===a;
+    try{
+      const dir=await folder(s,a=>{newDir=a;});
+      check(s,true);
       if(inventory().signature!==report.signature)throw Error('脚本列表变化，请重新检测');
-    });
-    assertReady(inventory(),runtimeNames.filter(n=>names.includes(n)));
+      script=await assets.upload({name:file.name,filename:file.name,type:'script',folder:dir,preload:false,
+        file:new Blob([text],{type:'text/javascript'}),data:{scripts:{},loading:false,loadingType:0}});
+      if(!owned(script)||script.get('type')!=='script')throw Error('无法确认新建运行库的资产 ID');
+      await waitFor(()=>!!script.get('file.hash'),'同步 '+file.name);
+      hash=script.get('file.hash');
+      await parseFile(s,script);
+      // The parse callback can precede delivery of the script metadata over realtime.
+      await waitFor(()=>names.every(n=>script.get('data.scripts.'+n)),'同步运行库注册信息');
+      check(s,true);
+      if(!owned(script)||script.get('file.hash')!==hash)throw Error('导入期间运行库已变化');
+      for(const name of names){
+        const meta=script.get('data.scripts.'+name);
+        const errors=driverNames.includes(name)?problems(name,meta):[];
+        if(errors.length)throw Error(name+' 属性不兼容 · '+errors.join('、'));
+      }
+      if(signature(inventory().files.filter(f=>f.id!==idOf(script)))!==report.signature)
+        throw Error('导入期间脚本列表变化，请重新检测');
+      script.set('preload',true,{history:false});
+      const installed=inventory();
+      assertReady(installed,provided);
+      if(provided.some(n=>installed.rows[n].id!==idOf(script)))throw Error('运行库注册来源异常');
+    }catch(error){
+      const pending=script||newDir;
+      if(!pending)throw error;
+      // Cancellation of the dialog must not cancel cleanup. Still check the original scene and permissions.
+      const cleanup={context:s.context};
+      let removing=idOf(pending);
+      try{
+        const remove=async a=>{
+          removing=idOf(a);
+          check(cleanup,true);
+          const id=idOf(a);
+          if(!owned(a))throw Error('资产归属已变化');
+          if(a===script && a.get('preload'))a.set('preload',false,{history:false});
+          await assets.delete([a]);
+          if(assets.get(id)||assets.list().some(item=>idOf(item)===id))throw Error('资产仍在目录中');
+        };
+        if(script){
+          if(script.get('type')!=='script'||(hash&&script.get('file.hash')!==hash))throw Error('脚本已被修改');
+          const id=idOf(script);
+          await remove(script);
+          for(const name of names){
+            const indexed=editor.call('assets:scripts:assetByScript',name);
+            if(indexed?.get && idOf(indexed)===id)throw Error('仍有注册记录 '+name);
+          }
+        }
+        if(newDir && newDir.get('type')==='folder' && newDir.get('name')==='Scripts' &&
+          !assets.list().some(a=>a.get('path')?.some(id=>Number(id)===idOf(newDir))))await remove(newDir);
+      }catch(cleanupError){
+        throw Error(describeError(error)+'。清理未确认 #'+removing+' · '+describeError(cleanupError));
+      }
+      throw error;
+    }
   }
 
 

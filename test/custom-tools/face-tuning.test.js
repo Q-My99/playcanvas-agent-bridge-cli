@@ -73,8 +73,8 @@ test('拒绝错分支、非测试场景、旧值、非法字段和重名脚本�
   }
 });
 test('Launch 只能向唯一配对的编辑器发起应用',async()=>{
-  const target={kind:'launch',projectId:5,branchId:'a',sceneId:3,url:'https://launch.example.org/'};
-  const t={...target,kind:'editor',ready:true,url:'https://editor.example.org/'};
+  const target={kind:'launch',projectId:5,branchId:'a',sceneId:3,url:'https://pc-launch.sightp.com/launch/3'};
+  const t={...target,kind:'editor',ready:true,url:'https://pc-editor.sightp.com/editor/scene/3'};
   const editors=[{...t,branchId:'other'}];
   let apply;
   activate({handle:(_,fn)=>apply=fn,targets:()=>editors,callPage:(e,k)=>[e,k]});
@@ -83,4 +83,21 @@ test('Launch 只能向唯一配对的编辑器发起应用',async()=>{
   expect(await apply({},{target})).toEqual([t,'writeFace']);
   editors.push(t);
   await expect(apply({},{target})).rejects.toThrow();
+});
+
+test('部署隔离先于写回，拒绝同协议、同 ID 的其他服务和非默认端口',async()=>{
+  const target={kind:'launch',projectId:5,branchId:'a',sceneId:3,url:'https://pc-launch.sightp.com/launch/3'};
+  const t={...target,kind:'editor',ready:true};
+  let apply,writes=0;
+  activate({handle:(_,fn)=>apply=fn,targets:()=>[t],callPage:()=>++writes});
+  for(const url of ['https://playcanvas.com','https://pc-editor.sightp.com.invalid','https://pc-editor.sightp.com:8443','https://stage.example.org','invalid']){
+    t.url=url;
+    await expect(apply({model:'same-guid'},{target})).rejects.toThrow();
+  }
+  expect(writes).toBe(0);
+  t.url='https://playcanvas.com/editor/scene/3';target.url='https://launch.playcanvas.com/3';
+  await apply({},{target});
+  t.url='https://stage.example.org:8443/editor/scene/3';target.url='https://stage.example.org:8443/launch/3';
+  await apply({},{target});
+  expect(writes).toBe(2);
 });

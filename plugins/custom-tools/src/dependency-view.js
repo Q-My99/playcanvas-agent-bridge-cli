@@ -205,7 +205,7 @@ export function dependencyView(el,api,locate,getState,run,refresh) {
       const names=data.calls.map(c=>c.name);
       if(!names.some(k=>runtimeNames.includes(k)))throw Error('未检测到 Tiny Runtime 的经典脚本注册');
       review('导入团队运行库',file.name+' · '+(data.version||'未标版本')+'\n'+names.join('、')+
-        '\n仅使用可信团队文件。将作为预加载脚本加入当前工程，出现注册重叠时停止。','确认导入',async state=>{
+          '\n仅使用可信团队文件。核对注册名和属性后才开启预加载，验证失败会尝试清理本次导入的资源。','确认导入',async state=>{
           await service.installRuntime(state,file,required(state));return '已核验团队运行库 '+file.name;
         });
     }catch(e){note(e.message,'bad');}
