@@ -7,6 +7,7 @@ import {components,defaults,mapping} from '../../plugins/custom-tools/src/core.j
 
 const state={context:'test'};
 const attrs={
+  ctHumanTest:{preferred:{type:'entity'},audioSources:{type:'json',array:true}},
   blinkEyes:{rightEyeMorphName:{type:'string'},leftEyeMorphName:{type:'string'},blinkDelay:{type:'number',default:4},
     blinkLoop:{type:'number',default:4},blinkDuration:{type:'number',default:.1}},
   ctMouthDriver:{profileV1:{type:'string'},mouthDriveMode:{type:'string'}},
@@ -62,6 +63,17 @@ function fixture() {
   return {add,log,service,other,db,io,g,breakParse:()=>broken=true,partial:()=>partial=true,switch:()=>active='other'};
 }
 
+test('旧测试台须显式备份升级，保留资产 ID，升级后直接复用',async()=>{
+  const f=fixture(),original="pc.createScript('ctHumanTest');",a=f.add('ctHumanTest.js',original);
+  await expect(f.service.ensureLab(state,sources.ctHumanTest)).rejects.toThrow('备份升级');
+  expect(f.log).toEqual([]);
+  const report=await f.service.inspect(state,true);
+  const plan=f.service.changePlan(report,'ctHumanTest','upgrade',a.data.id);
+  const [backup]=await f.service.apply(state,plan);
+  expect(f.db.get(backup).text).toBe(original);
+  expect(a.text).toBe(sources.ctHumanTest);
+  expect(await f.service.ensureLab(state,sources.ctHumanTest)).toBe(a.data.id);
+});
 test('静态读取跳过注释和字符串，区分注册名、事件及版本，不执行代码',()=>{
   const source='/* version: 1.8.0 */\n// pc.createScript("fake")\nthrow Error("never"); const s=\'pc.createScript("fake2")\'; pc.createScript("real"); app.on("wave",fn);';
   const result=inspectJs(source);

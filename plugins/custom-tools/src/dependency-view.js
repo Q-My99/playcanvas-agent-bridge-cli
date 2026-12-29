@@ -169,7 +169,8 @@ export function dependencyView(el,api,locate,getState,run,refresh) {
     for(const [label,items] of [
       ['重复注册',conflicts],
       ['Tiny Runtime',rows.filter(r=>!conflicts.includes(r)&&runtimeNames.includes(r.name))],
-      ['数字人扩展',rows.filter(r=>!conflicts.includes(r)&&driverNames.includes(r.name)&&!runtimeNames.includes(r.name)&&(r.name!=='ctExplainOnSpeech'||r.candidates.length))]
+      ['数字人扩展',rows.filter(r=>!conflicts.includes(r)&&driverNames.includes(r.name)&&!runtimeNames.includes(r.name)&&
+        (!['ctExplainOnSpeech','ctHumanTest'].includes(r.name)||r.candidates.length))]
     ]) {
       if(!items.length)continue;
       box.append(node('div',label,'ct-subtitle'));

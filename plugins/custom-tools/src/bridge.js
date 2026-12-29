@@ -2,11 +2,12 @@ import { TEMPLATE_DIR, catalog, check, components, graph, graphName, resolveRows
 import {scriptService} from './script-service.js';
 import {neededIssues,sources} from './script-index.js';
 import {verifyModel} from './verify.js';
-import {inspectClips,prepareClips,loadTrack} from './clips.js';
+import {inspectClips,prepareClips,loadTrack,normalReport} from './clips.js';
 import {DRIVER,advanced,analyzeClips,mouthConfig} from './mouth.js';
 import {fingerprint} from './conflicts.js';
 import {validateChoices,updateExisting} from './update.js';
 import {inspectWorkflow,workflowErrors} from './workflow.js';
+import {modelPreloadPlan,enablePreload} from './first-frame.js';
 
 const delay = ms => new Promise(done => setTimeout(done,ms));
 async function waitFor(fn, label) {
@@ -40,7 +41,7 @@ export function bridge(editor, pc, runtime, config) {
   const same=s=>!!s.context && s.context===context();
   const scan = id => catalog(assets.list().map(a => ({
     id:Number(a.get('id')),type:a.get('type'),name:a.get('name'),
-    path:(a.get('path') || []).map(Number),source:a.get('source_asset_id')
+    path:(a.get('path') || []).map(Number),source:a.get('source_asset_id'),preload:a.get('preload')
   })),id);
   async function ensureTemplateFolder(folderId,guard) {
     guard();
@@ -139,6 +140,58 @@ export function bridge(editor, pc, runtime, config) {
     if (advanced(s)) return analyzeClips(runtime,s.modelId,ids,s.hz,signal,loadTrack);
     return inspectClips(runtime,s.modelId,ids,signal);
   }
+  const inspectNormals=(id,signal)=>normalReport(runtime,id,signal);
+  function firstFrame(s,apply=false){
+    const guard=()=>{
+      if(!same(s) || !editor.call('permissions:write'))throw Error('工程、场景或编辑权限已变化');
+    };
+    if(apply)guard();
+    if(!same(s)||!s.modelId||!s.confirmed)return null;
+    const catalog=apply?scan(s.catalog.folder.id):s.catalog;
+    if(!catalog.models.some(a=>a.id===s.modelId))throw Error('主模型已移出角色目录，请重新扫描');
+    const folder=catalog.templateFolder?.id;
+    const templates=folder?[...catalog.byId.values()].filter(a=>a.type==='template' &&
+      a.path.at(-1)===folder && a.name===s.name):[];
+    if(templates.length>1)throw Error('有多个同名模板，请先核对首帧资源');
+    const template=templates.length===1 && assets.get(templates[0].id);
+    const parts=template?Object.values(template.get('data.entities')||{}).map(e=>e.components)
+      .filter(c=>c?.model?.asset && c.script?.scripts?.sdsAssistant):[];
+    if(template && parts.length!==1)throw Error('同名模板没有唯一的数字人模型，请先检查模板');
+    const existing=parts[0]?.model;
+    const model=existing||{asset:s.modelId};
+    const plan=modelPreloadPlan(assets,model);
+    const label=existing?'模板 '+s.name+' 的模型 #'+model.asset:'主模型 #'+model.asset;
+    const ids=plan.pending.map(a=>a.id);
+    const bytes=plan.pending.reduce((sum,a)=>sum+Number(a.size||0),0);
+    const stamp=JSON.stringify([label,templates[0]?.id,ids,plan.missing]);
+    if(apply){
+      if(stamp!==s.preloadStamp)throw Error('首帧资源已变化，请核对后重试');
+      if(plan.missing.length)throw Error('请先检查缺失资源 #'+plan.missing.join('、#'));
+      enablePreload(plan,guard);
+    }
+    return {label,ids,bytes,stamp,missing:plan.missing};
+  }
+  function selectedNormals(s) {
+    if(!s.fixNormals)return null;
+    if(!s.normals?.issues.length || s.normals.id!==s.modelId)throw Error('请先重新检测当前模型的表情法线');
+    return s.normals;
+  }
+  // Repair an existing character without regenerating its graph or template.
+  async function copyNormals(s,progress){
+    const folderId=s.catalog.folder.id,created=[],normals=selectedNormals(s);
+    if(!normals || !s.confirmed)throw Error('请先确认主模型并开启表情法线修复');
+    const guard=()=>{
+      if(s.cancelled?.() || !same(s) || !editor.call('permissions:write'))throw Error('工程、场景或编辑权限已变化');
+      if(!scan(folderId).models.some(x=>x.id===s.modelId))throw Error('主模型已移出角色目录，请重新扫描');
+    };
+    guard();
+    try {
+      const copy=await prepareClips({assets,runtime,modelId:s.modelId,folderId,repairJaw:false,normals,progress,guard,created});
+      return copy.modelId;
+    } catch(e) {
+      throw Error(e.message+(created.length?' · 请核对 CTMorphNormals 中的副本 #'+created.join(' / #'):''));
+    }
+  }
   async function generate(input,progress,isActive) {
     const s={...input,choices:structuredClone(input.choices||{}),pairs:structuredClone(input.pairs||[]),
       navTargets:{...input.navTargets},eventOptions:{...input.eventOptions},rows:resolveRows(input.rows),params:{...input.params}};
@@ -171,6 +224,7 @@ export function bridge(editor, pc, runtime, config) {
       return checked.plan;
     }
     preflight();
+    const normals=selectedNormals(s);
     progress('复查模型与脚本');
     if (s.workflow!==undefined || s.lip || advanced(s) || facePolicy(s).standard) s.shapes=await shapes(s.modelId);
     if (s.workflow!==undefined) {
@@ -200,26 +254,46 @@ export function bridge(editor, pc, runtime, config) {
     const notes=[], created=[];
     let repaired=0;
     const graphData=graph(s.rows,s.blend,s.pairs);
+    // Resolve the output template, including retained art overrides and repaired copies.
+    function preloadBoundModel(templateId){
+      try {
+        guard();
+        const parts=Object.values(assets.get(templateId).get('data.entities')).map(e=>e.components)
+          .find(c=>c?.model?.asset===s.modelId && c.script?.scripts?.sdsAssistant);
+        const plan=modelPreloadPlan(assets,parts?.model||{asset:s.modelId});
+        const changed=enablePreload(plan,guard);
+        return {changed,missing:plan.missing};
+      } catch(error) {
+        // The template has already been committed. Keep its ID and any backup IDs.
+        return {changed:0,missing:[],error:error.message||'首帧预加载未完成'};
+      }
+    }
     const ref = x => Number(x.get('id'));
     try {
-      let voice=null;
-      if (s.workflow!=='art' && !advanced(s) && (!facePolicy(s).standard || facePolicy(s).lip) && s.repair!==false && s.shapes?.names.includes('jawOpen')) {
-        progress('复查口型冲突');
-        voice=await prepareClips({assets,runtime,modelId:s.modelId,ids:s.rows.map(r=>r.id),
-          folderId:graphFolderId,guard,progress,created});
-        repaired=voice.replacements.size;
+      let prepared;
+      const repairJaw=s.workflow!=='art' && !advanced(s) && (!facePolicy(s).standard || facePolicy(s).lip) &&
+        s.repair!==false && s.shapes?.names.includes('jawOpen');
+      if (repairJaw || normals) {
+        if(repairJaw)progress('复查口型冲突');
+        prepared=await prepareClips({assets,runtime,modelId:s.modelId,ids:s.rows.map(r=>r.id),
+          folderId:graphFolderId,roleFolderId:folderId,repairJaw,normals,guard,progress,created});
+        repaired=prepared.replacements.size;
       }
+      function bindPrepared(){
+        if(!prepared)return;
+        s.originalModelId=s.modelId;
+        s.modelId=prepared.modelId;
+        s.rows=s.rows.map(row=>({...row,id:prepared.replacements.get(row.id)??row.id}));
+      }
+      const normalCopy=normals?prepared.modelId:null;
       preflight();
       progress('准备 Template 目录');
       templateFolderId=await ensureTemplateFolder(folderId,guard);
       const plan=preflight();
       if (plan.length || s.sourceId) {
-        if (voice) {
-          s.modelId=voice.modelId;
-          s.rows=s.rows.map(row=>({...row,id:voice.replacements.get(row.id)??row.id}));
-        }
+        bindPrepared();
         const updated=await updateExisting({s,plan,editor,pc,sceneId:target.sceneId,sceneRoot:target.root,guard,progress});
-        return {...updated,repaired};
+        return {...updated,repaired,normalCopy,firstFrame:preloadBoundModel(updated.id)};
       }
       progress('创建独立动画状态机');
       stateAsset=await assets.createAnimStateGraph({name:graphName(s),folder:assets.get(graphFolderId),preload:true,data:graphData});
@@ -242,10 +316,7 @@ export function bridge(editor, pc, runtime, config) {
         !s.rows.every(r=>Object.values(stateAsset.get('data.states')||{}).some(x=>x.name===r.key && x.loop===r.loop)))
         throw Error('状态机回读不一致');
       progress('创建角色、绑定动画和脚本');
-      if (voice) {
-        s.modelId=voice.modelId;
-        s.rows=s.rows.map(row=>({...row,id:voice.replacements.get(row.id)??row.id}));
-      }
+      bindPrepared();
       const parts=components(s,stateId,guid,k=>g.schema.components.getDefaultData(k));
       const expected=structuredClone(parts);
       guard();
@@ -272,8 +343,9 @@ export function bridge(editor, pc, runtime, config) {
         throw Error('Template 名、目录或关联不一致');
       verifyModel(saved.get('data.entities')[modelId]?.components,expected,modelId,'模板');
       verifyModel(entities.get(guid)?.get('components'),expected,guid,'场景实例');
+      const firstFrame=preloadBoundModel(id);
       if (s.select) selection.set([root],{history:true});
-      return {id,stateId,rootId,name:s.name,count:s.rows.length,scripts:parts.script.order.length,repaired};
+      return {id,stateId,rootId,name:s.name,count:s.rows.length,scripts:parts.script.order.length,repaired,normalCopy,firstFrame};
     } catch(e) {
       // Never delete assets when a request may have committed without returning an ID.
       const added = [stateAsset,template].filter(Boolean).map(x=>'#'+ref(x));
@@ -294,11 +366,11 @@ export function bridge(editor, pc, runtime, config) {
         try { await assets.delete([stateAsset]); added.shift(); } catch { notes.push('状态机清理失败'); }
       }
       if (added.length) notes.push('保留待检查 '+added.join(' / '));
-      if (created.length) notes.push('口型副本保留在 CTJawFree，可复用或核对 #'+created.join(' / #'));
+      if (created.length) notes.push('保留生成的副本，请核对 #'+created.join(' / #'));
       throw Error([e.message,...notes].join(' · '));
     }
   }
   const stamp=id=>fingerprint(assets.get(id));
   const instances=id=>entities.list().filter(e=>Number(e.get('template_id'))===id && e.get('parent')===entities.root?.get('resource_id')).length;
-  return {scan,context,same,destination,environment,dependencies,locate,shapes,inspect,generate,stamp,instances,driverStatus,installDriver};
+  return {scan,context,same,destination,environment,dependencies,locate,shapes,inspect,inspectNormals,copyNormals,firstFrame,generate,stamp,instances,driverStatus,installDriver};
 }

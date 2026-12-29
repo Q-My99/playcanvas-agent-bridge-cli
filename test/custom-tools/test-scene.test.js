@@ -67,6 +67,66 @@ test('Launch 脚本包含测试 UI 与离线样音，无需插件或外部地址
   expect(labSource).toContain('audio/mpeg');
   expect(labSource.length).toBeGreaterThan(60000);
 });
+function boot(rigEnabled=true){
+  function Lab(){}
+  Lab.attributes={add(){}};
+  const rig={script:{has:k=>k==='ctHumanTest',ctHumanTest:{enabled:rigEnabled}}};
+  const host={parent:{}},scripts=[];
+  let start;
+  const app={once:(event,fn)=>{if(event==='start')start=fn;},root:{
+    findByTag:()=>[rig],findByName:()=>host,findComponents:()=>scripts
+  }};
+  const pc={createScript:()=>Lab,AppBase:{getApplication:()=>app}};
+  new Function('pc','document',labSource)(pc,{});
+  function actor(asset,ready=false,enabled=true){
+    const script={enabled,has:k=>k==='sdsAssistant',sdsAssistant:{}};
+    const model={name:'Model',script,parent:host,anim:{},model:{asset,model:ready?{morphInstances:[]}:null}};
+    script.entity=model;scripts.push(script);
+    return model;
+  }
+  const lab=Object.assign(new Lab(),{enabled:true,ready:false,waiting:0,elapsed:0,timer:0,frames:0,
+    role:{name:'Guide'},ui:{notice:{}},note(text){this.ui.notice.textContent=text;}});
+  return {actor,lab,start};
+}
+test('讲解循环测试只发送一次助手指令，按实际动作记录切换，不模拟推进',()=>{
+  const {lab}=boot(),requests=[];
+  Object.assign(lab,{states:['explain'],assistant:{playAnim:name=>requests.push(name)},
+    layer:{},cancel(){this.trace=null;},stop(){this.cancel();this.layer.activeState='idle';}});
+  Object.assign(lab.ui,{loopTest:{},loopCount:{},loopTrace:{}});
+  lab.testExplainLoop();
+  for(const name of ['explain','explain','explain3','explain2','explain','explain2']){
+    lab.layer.activeState=name;lab.traceState();
+  }
+  expect(lab.ui.loopTrace.textContent).toBe('explain3 → explain2 → explain → explain2');
+  expect(lab.ui.loopCount.textContent).toBe('切换 4 次');
+  lab.testExplainLoop();expect(lab.layer.activeState).toBe('idle');
+  expect(requests).toEqual(['explain']);
+});
+test('启动前只暂停未取得模型的数字人，空表情数组有效，模型迟到后只恢复一次',()=>{
+  const {actor,lab,start}=boot(),late=actor(42),ready=actor(43,true),disabled=actor(44,false,false);
+  start();expect(ready.script.enabled).toBe(true);expect(late.script.enabled).toBe(false);
+  lab.model=late;lab.actors=[late,ready,disabled];lab.tick(11);
+  expect(lab.ui.notice.textContent).toContain('#42');
+  expect(lab.ui.notice.textContent).toContain('可切换');
+  late.model.model={morphInstances:[]};lab.tick(.1);
+  expect(late.script.enabled).toBe(true);
+  late.script.enabled=false;lab.tick(.1);expect(late.script.enabled).toBe(false);
+  disabled.model.model={morphInstances:[]};lab.model=disabled;lab.tick(.1);
+  expect(disabled.script.enabled).toBe(false);
+});
+test('禁用测试台时不介入其他角色启动',()=>{
+  const {actor,start}=boot(false),late=actor(42);
+  start();expect(late.script.enabled).toBe(true);
+});
+test('未挂 Anim 和只用 Render 的助手不等待 Model 组件',()=>{
+  const {actor,start}=boot(),other=actor(41),render=actor(42);
+  delete other.anim;
+  delete render.model;
+  render.render={meshInstances:[]};
+  start();
+  expect(other.script.enabled).toBe(true);
+  expect(render.script.enabled).toBe(true);
+});
 test('未选角色时建空场景，复用默认灯光和相机；重复构建不增加节点',async()=>{
   const f=fixture();
   expect(await f.build()).toMatchObject({id:2,hasRole:false});

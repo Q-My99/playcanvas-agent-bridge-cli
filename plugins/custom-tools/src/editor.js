@@ -35,12 +35,12 @@ function mount() {
   const eventFields=eventView(el,addOption,refresh);
   const globalEvents=new AbortController();
   let state=null, busy=false, disposed=false, drag=null, loading, result=null;
-  let trackCheck,navigation;
+  let trackCheck,normalCheck,navigation;
   const renderConflicts=conflictView(el.conflicts,api,locate,refresh,text=>status(text,'bad'));
-  async function runDependencyTask(s,work) {
+  async function runPanelTask(s,work,label='正在核对工程依赖…') {
     if(busy || disposed || s!==state)return;
     busy=true;el.body.inert=true;el.generate.disabled=el.close.disabled=el.cancel.disabled=true;
-    status('正在核对工程依赖…');
+    status(label);
     try{
       const text=await work({...s,cancelled:()=>disposed||state!==s||!s.context});
       return {text,tone:'ok'};
@@ -50,7 +50,7 @@ function mount() {
       if(!disposed && state===s)refresh();
     }
   }
-  const deps=dependencyView(el,api,locate,()=>state,runDependencyTask,refresh);
+  const deps=dependencyView(el,api,locate,()=>state,runPanelTask,refresh);
   const tabs=[...el.nav.querySelectorAll('[data-tab]')];
   const panes=[...el.form.querySelectorAll('[data-pane]')];
   let page='person',issueTarget=null,flashTimer,marked;
@@ -186,6 +186,7 @@ function mount() {
     el.panel.hidden=true;
     menu(false);
     loading?.abort();
+    normalCheck?.abort();normalCheck=null;
     trackCheck?.abort();trackCheck=null;
     loading=null;
     deps.reset();state=null; result=null;
@@ -310,7 +311,7 @@ function mount() {
     clearMark();navigation?.abort();
     trackCheck?.abort();
     unload?.unbind?.();
-    disposed=true;deps.reset(); loading?.abort(); globalEvents.abort(); resize.disconnect();
+    disposed=true;deps.reset(); loading?.abort();normalCheck?.abort(); globalEvents.abort(); resize.disconnect();
     release(rowDrops); release(staticDrops); host.remove();
   });
 
@@ -328,6 +329,28 @@ function mount() {
   el.locate.onclick=()=>locate(state.modelId);
   el.model.onchange=()=>attempt(()=>chooseModel(Number(el.model.value),true));
   el.confirm.onchange=()=>{ state.confirmed=el.confirm.checked; refresh(); };
+  function showFirstFrame(s){
+    el.preloadNow.disabled=true;
+    el.preloadNow.title='';
+    try{
+      const plan=api.firstFrame(s);
+      if(!plan){el.preloadInfo.textContent='选择并确认主模型后检查首帧资源。';return;}
+      s.preloadStamp=plan.stamp;
+      const {label,ids,bytes,missing}=plan;
+      el.preloadNow.disabled=!!missing.length||!ids.length;
+      el.preloadNow.title=ids.length?'将开启 Preload 的资源 #'+ids.join('、#'):'';
+      el.preloadInfo.textContent=label+' · '+(missing.length?'请核对缺失资源 #'+missing.join('、#'):
+        !ids.length?'已补齐':ids.length+' 项待预加载'+(bytes?'，约 '+(bytes/1000000).toFixed(1)+' MB':''));
+    }catch(e){el.preloadInfo.textContent=e.message;}
+  }
+  el.preloadNow.onclick=()=>{
+    if(busy||!state||el.preloadNow.disabled)return;
+    try{
+      const plan=api.firstFrame(state,true);
+      refresh();
+      if(plan)status('已为 '+plan.ids.length+' 项资源开启预加载，请重新打包 TinyApp','ok');
+    }catch(e){showFirstFrame(state);status(e.message,'bad');}
+  };
   el.role.oninput=()=>{
     state.role=el.role.value;
     if (!state.edited) el.name.value=state.name=templateName(state.role);
@@ -355,6 +378,21 @@ function mount() {
     state.params[key]=el[key].valueAsNumber;refresh();
   };
   el.repair.onchange=()=>{state.repair=el.repair.checked;refresh();};
+  el.checkNormals.onclick=()=>detectNormals(state);
+  el.fixNormals.onchange=()=>{state.fixNormals=el.fixNormals.checked;refresh();};
+  el.locateNormals.onclick=()=>locate(state.normalCopy);
+  el.copyNormals.onclick=async()=>{
+    const s=state;
+    if(!s?.fixNormals || busy)return;
+    el.normalMessage.hidden=true;
+    const result=await runPanelTask(s,task=>api.copyNormals(task,status),'正在核对模型与材质…');
+    if(!result || disposed || state!==s)return;
+    if(result.tone==='ok')s.normalCopy=result.text;
+    el.normalMessage.className=result.tone;
+    el.normalMessage.textContent=result.tone==='ok'?'已验证 CTMorphNormals 中的模型副本，原有绑定不变。':result.text;
+    el.normalMessage.hidden=false;
+    showNormals(s);
+  };
   el.mode.onchange=()=>{
     state.mouthDriveMode=el.mode.value;
     refresh();
@@ -459,11 +497,53 @@ function mount() {
   async function detect(s,id,controller) {
     try {
       const shapes=await api.shapes(id,controller.signal);
-      if (!controller.signal.aborted) s.shapes=shapes;
+      if (!controller.signal.aborted) {
+        s.shapes=shapes;
+        if(shapes.names.some(k=>SHAPES.includes(k)))detectNormals(s);
+      }
     } catch(e) { if (!controller.signal.aborted) s.shapeError='无法验证 · '+e.message; }
     finally {
       if (loading===controller && !controller.signal.aborted) { loading=null; refresh(); }
     }
+  }
+  async function detectNormals(s) {
+    normalCheck?.abort();
+    const ctrl=normalCheck=new AbortController();
+    s.fixNormals=false;s.normals=null;s.normalError='';s.normalCopy=null;
+    el.normalMessage.hidden=true;
+    showNormals(s);
+    try {
+      const report=await api.inspectNormals(s.modelId,ctrl.signal);
+      if(!ctrl.signal.aborted)s.normals=report;
+    }catch(e){
+      if(!ctrl.signal.aborted)s.normalError='无法检测表情法线，请检查 GLB 模型。'+e.message;
+    }finally{
+      if(!ctrl.signal.aborted && s===state){
+        normalCheck=null;
+        if(result || !el.review.hidden)showNormals(s);
+        else refresh();
+      }
+    }
+  }
+  function showNormals(s){
+    const info=s.normals,issues=info?.issues||[],skips=info?.skipped||[];
+    const labels={eyeBlinkLeft:'左眼',eyeBlinkRight:'右眼',jawOpen:'张嘴'};
+    el.checkNormals.disabled=!s.modelId || !!normalCheck || !!loading;
+    el.fixNormals.disabled=!issues.length;
+    el.fixNormals.checked=!!s.fixNormals;
+    el.normalTools.hidden=!s.fixNormals;
+    el.copyNormals.disabled=!s.confirmed || !api.same(s);
+    el.copyNormals.title=!s.confirmed?'请先确认主模型':'保存到角色目录下的 CTMorphNormals';
+    el.locateNormals.hidden=!s.normalCopy;
+    if(s.normalCopy)el.locateNormals.textContent='定位副本 #'+s.normalCopy;
+    const names=[...new Set(issues.map(x=>labels[x.name]))];
+    const message=!s.modelId?'选择主模型后自动检查眨眼和张嘴时的全身闪白。':
+      normalCheck || loading?'正在检查眼口表情法线…':
+      s.normalError || (issues.length?names.join('、')+'可能引起全身闪白。开启后只移除异常通道的法线变化。':
+      skips.length?'部分数据无法检查。':info?.checked?'已检查 '+info.checked+' 个眼口通道，未发现大范围法线异常。':'没有可检测的眼口表情法线。');
+    el.normalReport.textContent=message+(skips.length?' 已跳过 '+skips.length+' 项。'+skips[0]:'');
+    el.normalReport.classList.toggle('warn',!!(issues.length||skips.length||s.normalError));
+    el.normalReport.title=[...issues.map(x=>x.name+' · '+x.affected+' / '+x.vertices+' 个顶点未移动却有异常法线变化'),...skips].join('\n');
   }
   function chooseModel(id,confirmed) {
     const s=state, c=s.catalog, m=c.models.find(x=>x.id===id);
@@ -472,6 +552,8 @@ function mount() {
     s.trackKey=null;s.conflicting=[];s.analysis={};s.trackError='';
     s.evidence=null;chooseWorkflow(s,'');syncChoice(s);
     loading?.abort(); loading=null;
+    normalCheck?.abort();normalCheck=null;
+    s.normals=null;s.normalError='';s.fixNormals=false;s.normalCopy=null;el.normalMessage.hidden=true;
     s.modelId=id; s.shapes=null; s.shapeError='';
     el.model.value=String(id);
     el.confirm.checked=s.confirmed=!!id && confirmed;
@@ -767,7 +849,8 @@ function mount() {
     }
     el.tracks.hidden=!s.workflow;
     if(!s.workflow || s.workflow==='art') {
-      el.tracks.textContent=!s.workflow?'请先在上方选择输出流程。':'保留原始模型和动画。不会创建 CTJawFree 副本或添加程序眨眼。';
+      el.tracks.textContent=!s.workflow?'请先在上方选择输出流程。':
+        (s.fixNormals?'使用表情法线修复副本，保留原动画。':'保留原始模型和动画。')+'不会创建 CTJawFree 副本或添加程序眨眼。';
       el.tracks.className='report muted';
       return;
     }
@@ -812,7 +895,7 @@ function mount() {
       return;
     }
     const c=s.catalog,report=api.dependencies.inventory();
-    analyze(s);flowView(s);motionSummary(s,report);
+    analyze(s);flowView(s);motionSummary(s,report);showNormals(s);showFirstFrame(s);
     const art=s.workflow==='art',voice=s.workflow==='voice';
     const modern=advanced(s),driver=report.rows.ctMouthDriver;
     const features=facePolicy(s);
@@ -893,6 +976,7 @@ function mount() {
     } else el.shapes.textContent=loading?'正在加载模型并检测表情…':s.shapeError || '等待模型';
     if (s.choiceName!==s.name) {s.choices={};s.choiceName=s.name;}
     const {errors,warnings,conflicts}=check(s);
+    if(s.normals?.issues.length && !s.fixNormals)warnings.push('眨眼或张嘴可能引起全身闪白，可在「角色与模型」开启表情法线修复。');
     checkTracks(s,errors,warnings);
     if(art && !canExplain(s))warnings.push('缺少独立讲解动画，语音不会自动切换动作');
     if (s.evidence||trackCheck)resolveRows(s.rows).forEach((r,i)=>{
@@ -943,6 +1027,8 @@ function mount() {
       const t=plan.find(p=>p.asset.type==='template' && p.action!=='rename');
       const n=t?api.instances(t.asset.id):0;
       el.reviewText.textContent=[el.scene.textContent,el.output.textContent,
+        '将为最终绑定的模型、材质和贴图开启预加载，共享资源的设置也会改变。',
+        state.fixNormals?'将绑定 CTMorphNormals 下的表情法线修复副本，保留原模型。':'',
          '将核验并挂载 '+facePolicy(state).order.join(' → ')+'，缺失的内置脚本会自动安装。',el.instancePath.textContent,workflows[state.workflow],summary(plan),
         n?'更新当前场景的关联实例，Root 下已有 '+n+' 个直属实例，不重复创建。':'在当前场景 Root 下新增一个直属实例，保留已有实例的层级。',
         removal?'删除不可撤销。将检查其他场景及资源引用，验证新资源后再删除旧 ID。':''
@@ -969,8 +1055,24 @@ function mount() {
       el.report.textContent='模板 #'+result.id+' · 状态机 #'+result.stateId+' · '+result.count+' 个动作 · '+result.scripts+' 个脚本 · 已验证挂载、顺序及引用\n'+
         (state.workflow==='art'?'美术动画，原始资源已保留':advanced(state)?MODES[state.mouthDriveMode]+'，原动画已保留':'已处理 '+result.repaired+' 段口型冲突')+'。请在 TinyApp 验证运行效果。';
       el.report.className='report ok';el.result.hidden=false;el.cancel.textContent='完成';
+      if(result.firstFrame?.changed)el.report.textContent+=' 已补齐 '+result.firstFrame.changed+' 项首帧资源。';
+      if(result.firstFrame?.error){
+        status('模板已生成 #'+result.id+' · 预加载未完成','warn');
+        el.report.textContent+=' '+result.firstFrame.error+'。请在「角色与模型」补齐预加载，无需重新生成模板。';
+        el.report.className='report warn';
+      }
+      if(result.firstFrame?.missing.length){
+        el.report.textContent+=' 首帧资源缺失，请检查 #'+result.firstFrame.missing.join('、#');
+        el.report.className='report warn';
+      }
+      if(result.normalCopy){
+        state.normalCopy=result.normalCopy;
+        el.report.textContent+=' 已绑定表情法线修复副本 #'+result.normalCopy+'。';
+        showNormals(state);
+      }
       if (result.backups?.length) el.report.textContent+=' 已保留 '+result.backups.map(x=>x.name+' #'+x.id).join('、');
       state.catalog=api.scan(state.catalog.folder.id);
+      showFirstFrame(state);
       motionSummary(state);
       state.choices={};el.conflicts.hidden=true;
     } catch(e) {

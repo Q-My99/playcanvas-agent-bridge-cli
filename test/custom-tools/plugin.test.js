@@ -4,6 +4,7 @@ const controlAttrs=Object.fromEntries([...source.matchAll(/CtAnimVariants\.attri
 import {test,expect} from 'bun:test';
 import {catalog,templateName,validName,mapping,resolveRows,graph,components,defaults,check,inspectModel} from '../../plugins/custom-tools/src/core.js';
 import {bridge} from '../../plugins/custom-tools/src/bridge.js';
+import {morphGlb} from './morph-fixture.js';
 
 function asset(id,type,name,path=[1,2]) {return {id,type,name,path};}
 const inventory = [
@@ -112,10 +113,150 @@ function fixture() {
   const config={project:{id:145437},scene:{id:177376}};
   const registered=observer({id:92,type:'script',data:{scripts:{...coreScripts(),ctAnimVariants:{attributes:controlAttrs}}}});
   const editor={api:{globals:g},call:(k,name)=>k==='permissions:write'?true:k==='assets:scripts:assetByScript' && registered.get('data.scripts.'+name)?registered:null};
-  const api=bridge(editor,{guid:{create:()=>crypto.randomUUID()}},{assets:{get:()=>({type:'model',resource})}},config);
+  const runtime={assets:{get:()=>({type:'model',resource})}};
+  const api=bridge(editor,{guid:{create:()=>crypto.randomUUID()}},runtime,config);
   const state={...sample(),context:api.context()};
-  return {state,log,assets,entities,db,config,api,g,tree,observer,editor,run:()=>api.generate(state,()=>{},()=>true)};
+  return {state,log,assets,entities,db,config,api,g,tree,observer,editor,runtime,run:()=>api.generate(state,()=>{},()=>true)};
 }
+async function normalFixture(){
+  const f=fixture(),{db,observer,assets,state,runtime,api}=f;
+  const files=new Map([[3,morphGlb()]]);
+  const model={meshInstances:[{node:{name:'body'},morphInstance:{morph:{targets:
+    ['jawOpen','eyeBlinkLeft','eyeBlinkRight','smile','cloth'].map(name=>({name}))}}}]};
+  runtime.assets.get=id=>files.has(id)?{type:'model',id,resource:model,
+    getFileUrl:()=>'data:application/octet-stream;base64,'+Buffer.from(files.get(id)).toString('base64')}:
+    {type:'animation',resource:{curves:[],duration:1}};
+  const source=observer({...db.get(3).data,data:{mapping:[{material:37}]},preload:false});
+  source.set=(key,value)=>{source.data[key]=value;};
+  db.set(3,source);
+  const create=assets.createFolder;
+  assets.createFolder=async o=>{
+    if(o.name!=='CTMorphNormals')return create(o);
+    db.set(30,observer(asset(30,'folder',o.name,[1])));return db.get(30);
+  };
+  assets.upload=async o=>{
+    f.log.push('upload');
+    expect(o.folder).toBe(db.get(30));
+    db.set(31,observer(asset(31,'scene',o.filename,[1,30])));
+    const copy=observer({...asset(32,'model',o.name,[1,30]),source_asset_id:31,preload:false,data:{mapping:[{material:null}]}});
+    copy.set=(k,v)=>{if(k==='data.mapping')copy.data.data.mapping=v;else copy.data[k]=v;};
+    db.set(32,copy);
+    files.set(32,await o.file.arrayBuffer());
+    return db.get(31);
+  };
+  state.normals=await api.inspectNormals(3);
+  state.fixNormals=true;
+  return {...f,files,copy:()=>api.copyNormals(state,()=>{})};
+}
+test('法线副本独立生成、复用并绑定到新模板，保留模型、材质和动画',async()=>{
+  const f=await normalFixture();
+  expect(await f.copy()).toBe(32);
+  expect(f.log).toEqual(['upload']);
+  expect(f.db.get(32).get('data.mapping')).toEqual([{material:37}]);
+  expect(f.api.scan(1).models.map(m=>m.id)).toEqual([3,4]);
+  expect(()=>f.api.scan(30)).toThrow('原始角色目录');
+  const generated=await f.run();
+  expect(generated.normalCopy).toBe(32);
+  expect(f.log.filter(x=>x==='upload')).toHaveLength(1);
+  expect(f.db.get(3).get('preload')).toBe(false);
+  expect(f.db.get(32).get('preload')).toBe(true);
+  const parts=f.db.get(generated.id).get('data.entities.saved.components');
+  expect(parts.model.asset).toBe(32);
+  expect(parts.anim.animationAssets['Base:explain'].asset).toBe(8);
+  expect(f.state.modelId).toBe(3);
+});
+test('法线选项关闭时不生成副本，检测过期或模板模型不匹配时拒绝修复',async()=>{
+  const f=await normalFixture();
+  f.state.fixNormals=false;
+  await f.run();
+  expect(f.log).not.toContain('upload');
+  expect(f.db.get(22).get('data.entities.saved.components.model.asset')).toBe(3);
+  const g=await normalFixture();
+  g.files.set(3,morphGlb({move:6}));
+  await expect(g.copy()).rejects.toThrow('主模型已变更');
+  g.state.modelId=4;
+  await expect(g.copy()).rejects.toThrow('重新检测');
+  expect(g.log).toEqual([]);
+});
+test('拒绝复用重新引入异常法线或已修改材质的模型',async()=>{
+  const f=await normalFixture();
+  await f.copy();
+  f.db.get(32).set('data.mapping',[{material:88}]);
+  await expect(f.copy()).rejects.toThrow('材质已有修改');
+  f.files.set(32,f.files.get(3));
+  await expect(f.copy()).rejects.toThrow('导入后网格或表情法线');
+  expect(f.db.get(32).get('data.mapping')).toEqual([{material:88}]);
+});
+test('生成只为实际绑定的主模型启用 Preload，不改其他模型',async()=>{
+  const f=fixture();
+  for(const id of [3,4]){
+    const a=f.observer({...f.db.get(id).data,preload:false});
+    a.set=(key,value)=>{a.data[key]=value;};f.db.set(id,a);
+  }
+  await f.run();
+  expect(f.db.get(3).get('preload')).toBe(true);
+  expect(f.db.get(4).get('preload')).toBe(false);
+});
+function preloadFixture(){
+  const f=fixture();
+  function add(id,type,data={},size=0){
+    const a=f.observer({...asset(id,type,'item'+id),preload:false,data,file:{size}});
+    a.set=(key,value)=>{a.data[key]=value;};
+    f.db.set(id,a);
+    return a;
+  }
+  add(3,'model',{mapping:[{material:37},{material:37}]});
+  add(37,'material',{diffuseMap:41,emissiveMap:41,normalMap:42,glossMap:43,
+    gloss:44,normalMapUv:44,useMetalnessMap:true});
+  for(const id of [41,42,43,44])add(id,'texture',{},1000);
+  return {...f,add,enabled:()=>[...f.db.values()].filter(a=>a.get('preload')).map(a=>a.get('id')).sort((a,b)=>a-b)};
+}
+test('生成前只读预览，生成后材质和三张贴图全部就绪，共用底色图只计算一次',async()=>{
+  const f=preloadFixture();
+  expect(f.api.firstFrame(f.state)).toMatchObject({ids:[3,37,41,42,43],bytes:3000});
+  expect(f.enabled()).toEqual([]);
+  expect((await f.run()).firstFrame).toEqual({changed:5,missing:[]});
+  expect(f.enabled()).toEqual([3,37,41,42,43]);
+});
+test('模板已保存后预加载写入失败仍返回资源 ID 和可重试的提示',async()=>{
+  const f=preloadFixture();
+  f.db.get(42).set=()=>{};
+  const result=await f.run();
+  expect(result).toMatchObject({id:22,stateId:21});
+  expect(result.firstFrame.error).toContain('#42');
+  expect(f.db.get(22).get('data.entities.saved.components.model.asset')).toBe(3);
+  expect(f.enabled()).toEqual([]);
+});
+test('已有模板单独补齐时尊重材质覆盖和显式默认材质，不生成实体或重复写入',()=>{
+  const f=preloadFixture();
+  f.add(38,'material',{diffuseMap:44});
+  f.db.set(50,f.observer(asset(50,'folder','template',[1])));
+  f.db.set(51,f.observer({...asset(51,'template',f.state.name,[1,50]),data:{entities:{m:{
+    components:{model:{asset:3,mapping:{0:38,1:null}},script:{scripts:{sdsAssistant:{}}}}
+  }}}}));
+  f.state.catalog=f.api.scan(1);
+  const plan=f.api.firstFrame(f.state);
+  expect(plan.ids).toEqual([3,38,44]);
+  f.api.firstFrame({...f.state,preloadStamp:plan.stamp},true);
+  expect(f.enabled()).toEqual([3,38,44]);
+  expect(f.api.firstFrame(f.state).ids).toEqual([]);
+  expect(f.log).toEqual([]);
+});
+test('补齐前重查资源和编辑权限，写入失败时恢复本次修改',()=>{
+  const f=preloadFixture();
+  f.state.preloadStamp=f.api.firstFrame(f.state).stamp;
+  f.db.get(42).set=()=>{};
+  expect(()=>f.api.firstFrame(f.state,true)).toThrow('#42');
+  expect(f.enabled()).toEqual([]);
+  f.db.delete(43);
+  expect(()=>f.api.firstFrame(f.state,true)).toThrow('已变化');
+  const missing=f.api.firstFrame(f.state);
+  expect(missing.missing).toEqual([43]);
+  expect(()=>f.api.firstFrame({...f.state,preloadStamp:missing.stamp},true)).toThrow('缺失资源');
+  const call=f.editor.call;f.editor.call=(k,...args)=>k==='permissions:write'?false:call(k,...args);
+  expect(()=>f.api.firstFrame(f.state,true)).toThrow('权限');
+  expect(f.enabled()).toEqual([]);
+});
 test('完整模拟生成，重复生成不能覆盖',async()=>{
   const f=fixture();
   expect((await f.run()).name).toBe('MaoDuoLi');
