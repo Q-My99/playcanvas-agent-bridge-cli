@@ -63,7 +63,7 @@ CtAnimVariants.prototype.initialize=function () {
 };
 
 CtAnimVariants.prototype.loadRules=function () {
-    this.pending=null;
+    this.cancel();
     this.last=Object.create(null);
     this.groups=Object.create(null);
     this.parents=Object.create(null);
@@ -106,6 +106,7 @@ CtAnimVariants.prototype.baseOf=function (name) {
 
 CtAnimVariants.prototype.cancel=function () {
     this.pending=null;
+    this.explainLoop=null;
 };
 
 CtAnimVariants.prototype.detach=function () {
@@ -205,11 +206,21 @@ CtAnimVariants.prototype.request=function (name,direct) {
     this.issued=null;
     if(!direct && (this.listenController===false || !this.accepts(name)))return false;
     var target=name==='explain' && (this.explainTarget||'').trim();
-    if(target && this.available(target))return this.playGroup(target);
+    if(target && (target!=='explain' || !this.groups.explain) && this.available(target))return this.playGroup(target);
     if(!this.groups[name])return false;
-    var layer=this.entity.anim && this.entity.anim.baseLayer;
+    var anim=this.entity.anim,layer=anim && anim.baseLayer;
     if(a && a._isMoving && (name==='walk'||name==='run') && layer && this.baseOf(layer.activeState)===name)return true;
-    return this.playGroup(name);
+    var played=this.playGroup(name);
+    if(played && name==='explain' && anim.getTrigger && !(a && a._isMoving)) {
+        // Tiny can leave an arrival trigger queued when a point takes over.
+        // Only discard earlier rest poses, never a separate arrival gesture.
+        var clips=anim.animationAssets,idle=clips && clips['Base:idle'],stop=clips && clips['Base:stop'];
+        if(idle && idle.asset && anim.parameters) {
+            if(anim.parameters.idle && anim.getTrigger('idle'))anim.resetTrigger('idle');
+            if(stop && stop.asset===idle.asset && anim.parameters.stop && anim.getTrigger('stop'))anim.resetTrigger('stop');
+        }
+    }
+    return played;
 };
 
 
@@ -239,9 +250,22 @@ CtAnimVariants.prototype.playGroup=function (key) {
             i=avoid<0?Math.floor(Math.random()*count):(avoid+1+Math.floor(Math.random()*(count-1)))%count;
         } else if(i===active)i=(i+1)%count;
         name=list[i];
-        if(!this.available(name))name=key;
+        if(!this.available(name)) {
+            name=key;
+            if(key==='explain') {
+                for(var j=1;j<count;j++) {
+                    var next=list[(i+j)%count];
+                    if(next!==layer.activeState && this.available(next)){name=next;break;}
+                }
+            }
+        }
     }
-    return this.playExact(name);
+    var changed=layer.activeState!==name;
+    var played=this.playExact(name);
+    if(played && changed && key==='explain' && list) {
+        this.explainLoop={name:name,controller:this.assistant && this.assistant._controller};
+    }
+    return played;
 };
 
 CtAnimVariants.prototype.playExact=function (name) {
@@ -269,10 +293,29 @@ CtAnimVariants.prototype.postUpdate=function () {
     this.issued=null;
 };
 
+// A point sends one explain command, often before its audio starts. Let the
+// actual Base clip clock advance the group until the controller takes over.
+CtAnimVariants.prototype.advanceExplain=function () {
+    var loop=this.explainLoop,anim=this.entity.anim,layer=anim && anim.baseLayer,a=this.assistant;
+    if(!loop || this.issued)return;
+    if(!layer || layer.activeState!==loop.name || (a && (a._isMoving || a._controller!==loop.controller))) {
+        this.explainLoop=null;
+        return;
+    }
+    if(!anim.enabled || !anim.playing || layer.playing===false || layer.transitioning)return;
+    var duration=layer.activeStateDuration;
+    if(!(duration>0 && layer.activeStateCurrentTime>=duration))return;
+    // Keep ownership of audio-triggered speech so releaseDelay still applies.
+    var speaking=this.speaking;
+    this.playGroup('explain');
+    this.speaking=speaking;
+};
+
 CtAnimVariants.prototype.update=function (dt) {
     var p=this.pending;
     if(!p) {
         if(this.autoExplain)this.followSpeech(dt);
+        if(this.explainLoop)this.advanceExplain();
         return;
     }
     if(typeof p.frame==='number' && p.frame===this.app.frame)return;

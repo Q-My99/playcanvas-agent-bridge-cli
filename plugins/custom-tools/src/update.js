@@ -126,7 +126,7 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
   const templateData=(origin||oldT)&&copy((origin||oldT).get('data'));
   const linked=oldT?entities.list().filter(e=>Number(e.get('template_id'))===idOf(oldT)):[];
   const preserve=!!origin || (ti && (keepsId(ti.action)||linked.length));
-  const keys=preserve?shape(templateData,origin?s.modelId:undefined):null;
+  const keys=preserve?shape(templateData,origin?(s.originalModelId??s.modelId):undefined):null;
   const links=linked.map(root=>{
     const map=root.get('template_ent_ids')||{};
     const childId=Object.keys(map).find(id=>map[id]===keys.childKey);

@@ -51,10 +51,9 @@ const lower = value => clean(value).toLowerCase();
 export function catalog(all, id) {
   const folder = all.find(x => x.id === id && x.type === 'folder');
   if (!folder) throw Error('请选择当前工程中的 Assets 文件夹');
-  // Imported voice copies include placeholder model derivatives and must not
-  // participate in source ranking or automatic animation matching.
-  const reserved=new Set(all.filter(x=>x.type==='folder' && x.name==='CTJawFree').map(x=>x.id));
-  if (reserved.has(id) || folder.path.some(i=>reserved.has(i))) throw Error('请选择原始角色目录，CTJawFree 是口型副本目录');
+  // Generated derivatives must not change the next source or animation match.
+  const reserved=new Set(all.filter(x=>x.type==='folder' && ['CTJawFree','CTMorphNormals'].includes(x.name)).map(x=>x.id));
+  if (reserved.has(id) || folder.path.some(i=>reserved.has(i))) throw Error('请选择原始角色目录，不要选择 CTJawFree 或 CTMorphNormals 副本目录');
   const items = all.filter(x => x.path.includes(id) && !x.path.some(i=>reserved.has(i)));
   const byId = new Map(all.map(x => [x.id,x]));
   const models = items.filter(x => x.type === 'model');

@@ -87,6 +87,30 @@ export const view = `
           </div>
           <label class="ct-checkline" data-ui="confirmBox"><input type="checkbox" data-ui="confirm">确认使用此模型</label>
         </div>
+        <div class="ct-group">
+          <div class="ct-between">
+            <b>首帧预加载</b>
+            <button class="ct-soft" data-ui="preloadNow" disabled>补齐预加载</button>
+          </div>
+          <div class="muted" role="status" data-ui="preloadInfo"></div>
+          <div class="muted">生成时自动预加载模型、材质和贴图，避免先显示灰色人形。也可单独补齐，重新打包后生效。共享资源的预加载设置会同步改变。</div>
+        </div>
+        <div class="ct-group">
+          <div class="ct-switch">
+            <label for="ct-normal-fix">修复异常表情法线</label>
+            <button class="ct-link" data-ui="checkNormals">${icon('refresh')}重新检测</button>
+            <input id="ct-normal-fix" type="checkbox" data-ui="fixNormals" aria-describedby="ct-normal-report">
+          </div>
+          <div class="muted" id="ct-normal-report" data-ui="normalReport" role="status"></div>
+          <div class="ct-stack" data-ui="normalTools" hidden>
+            <div class="muted">生成数字人时绑定修复副本，保留原模型和动画。单独生成只保存模型，不改场景或模板。</div>
+            <div class="ct-inline">
+              <button class="ct-soft" data-ui="copyNormals">单独生成副本</button>
+              <button class="ct-link" data-ui="locateNormals" hidden></button>
+            </div>
+            <span data-ui="normalMessage" role="status" hidden></span>
+          </div>
+        </div>
         <div class="ct-subtitle">模型朝向</div>
         <div class="ct-group">
           <label class="ct-field">原始朝向<select data-ui="facing"><option value="+Z">+Z</option><option value="-Z">−Z</option><option value="+X">+X</option><option value="-X">−X</option><option value="custom">自定义</option></select></label>

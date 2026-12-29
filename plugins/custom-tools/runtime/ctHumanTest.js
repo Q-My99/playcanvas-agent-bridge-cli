@@ -20,17 +20,29 @@ CtHumanTest.attributes.add('audioSources',{
     const tour=[['start',2],['walk',3],['run',2.4],['wait',2.5],['walk',2],['stop',2],['over',1.5]];
     const limit=(v,a,b)=>Math.max(a,Math.min(b,v));
     const display=k=>Object.prototype.hasOwnProperty.call(titles,k)?titles[k]+' · '+k:k;
-    const hasActor=e=>e.script && e.script.has('sdsAssistant') && e.anim;
-    const findActors=app=>app.root.findComponents('script').map(c=>c.entity).filter(hasActor);
+    const findActors=app=>app.root.findComponents('script').filter(c=>c.entity.anim && c.has('sdsAssistant')).map(c=>c.entity);
+    // Tiny dereferences entity.model._model.morphInstances during initialize.
+    // Keep the component order intact and let the Model component continue loading.
+    const deferred=new WeakSet();
+    const loadedModel=e=>e.model?.model ?? e.model?._model;
+    // Hosts supporting Render-only actors don't have a legacy Model to wait for.
+    const modelReady=e=>e.model?!!loadedModel(e)?.morphInstances:!!e.render;
+    function deferUntilLoaded(e){
+        if(e.script.enabled && !modelReady(e)){
+            deferred.add(e.script);
+            e.script.enabled=false;
+        }
+    }
     '__LAB_FACE__'
     // A template dropped on Root also needs TinyAppRoot before Tiny initializes.
     const app=pc.AppBase && pc.AppBase.getApplication();
     if(app && !app._inTools)app.once('start',function(){
         const rig=app.root.findByTag(tag)[0],host=app.root.findByName('TinyAppRoot');
-        if(!rig || !host || !rig.script || !rig.script.has('ctHumanTest'))return;
+        if(!rig?.script?.has('ctHumanTest') || rig.script.ctHumanTest?.enabled===false)return;
         for(const model of findActors(app)){
-            const root=model.parent;
-            if(root && root!==host && root.parent===host.parent)root.reparent(host);
+            deferUntilLoaded(model);
+            const root=model.parent===host?.parent?model:model.parent;
+            if(host && root && root!==host && root.parent===host.parent)root.reparent(host);
         }
     });
 
@@ -87,6 +99,7 @@ CtHumanTest.attributes.add('audioSources',{
         ui.transition.onclick=()=>this.transition();
         this.setupVoices();
         ui.byVoice.onchange=()=>{ui.talk.disabled=ui.byVoice.checked||!ui.talk.options.length;};
+        ui.loopTest.onclick=()=>this.testExplainLoop();
         ui.speak.onclick=()=>this.speak();
         ui.openJaw.oninput=()=>{if(this.speech)this.cancel();this.cycle=false;this.jaw=Number(ui.openJaw.value);ui.jawLabel.textContent=Math.round(this.jaw*100)+'%';ui.jawCycle.textContent='连续开合';};
         ui.jawCycle.onclick=()=>{if(this.speech)this.cancel();if(this.cycle){this.releaseJaw();return;}this.cycle=true;ui.jawCycle.textContent='停止开合';};
@@ -132,7 +145,8 @@ CtHumanTest.attributes.add('audioSources',{
         if(this.stage){
             this.stage.setLocalPosition(0,0,0);this.stage.setLocalEulerAngles(0,0,0);this.stage.setLocalScale(1,1,1);
         }
-        this.actors=findActors(this.app).map(model=>({model,root:model.parent===this.stage?model:model.parent}));
+        this.actors=findActors(this.app).map(model=>({model,
+            root:model.parent===this.stage||model.parent===this.app.root?model:model.parent}));
         for(const [i,a] of this.actors.entries()){
             ui.actor.add(new Option(a.root.name+'  /  '+a.model.name,String(i)));
 
@@ -206,6 +220,9 @@ CtHumanTest.attributes.add('audioSources',{
         states.sort((a,b)=>Number(b==='start')-Number(a==='start'));
         if(!states.length)return false;
         this.states=states;this.ready=true;this.bounds();
+        // Skinned bounds can still reflect the unposed mesh at startup.
+        // Refit once after rendering the first animated pose, never per gesture.
+        this.refit=true;
         const base=anim.stateGraph?.layers?.find(l=>l.name==='Base');
         this.looping=new Set((base?.states||[]).filter(s=>s.loop).map(s=>s.name));
         ui.lab.querySelector('main').inert=false;ui.stop.disabled=false;
@@ -217,6 +234,17 @@ CtHumanTest.attributes.add('audioSources',{
         ui.from.value=states.includes('idle')?'idle':states[0];
         ui.to.value=states.includes('walk')?'walk':states.find(k=>k!==ui.from.value)||ui.from.value;
         ui.talk.value=states.includes('explain')?'explain':ui.from.value;
+        const variants=this.model.script.ctAnimVariants;
+        const count=variants?.groups?.explain?.filter(k=>states.includes(k)).length||0;
+        ui.loopTest.disabled=!states.includes('explain');
+        ui.loopHint.textContent=ui.loopTest.disabled?'未绑定 explain。':
+            '无声测试，只点播一次 explain。'+(count<2?'未配置多段讲解组。':
+            !variants.advanceExplain?'请在工程依赖中更新 ctAnimVariants。':
+            !variants.bound||variants.listenController===false||!variants.accepts('explain')?'当前未接管助手讲解指令。':
+            variants.explainTarget?.trim() && variants.explainTarget.trim()!=='explain'?'按点播映射播放 '+variants.explainTarget+'。':
+            count+' 段动作，'+(variants.randomize?'随机切换。':'按顺序轮换。'));
+        ui.loopCount.textContent='等待测试';
+        ui.loopTrace.textContent='开始测试或播放讲解后显示';
         ui.transition.disabled=states.length<2;
         this.mixInfo();
         this.buttons=Object.create(null);
@@ -384,6 +412,29 @@ CtHumanTest.attributes.add('audioSources',{
         if(!blob.size || /^(text\/|application\/json)/i.test(blob.type))throw Error('链接返回的不是音频，请使用音频文件直链。');
         return blob;
     }
+    Lab.prototype.testExplainLoop=function(){
+        if(this.trace?.silent){this.stop();return;}
+        this.cancel();
+        this.startTrace(true);
+        this.request('explain');
+        this.note('已发送一次讲解指令。可随时停止或点播其他动作。');
+    };
+    Lab.prototype.startTrace=function(silent){
+        this.trace={silent,states:[],changes:0};
+        if(silent)this.ui.loopTest.textContent='■　结束循环测试';
+        this.ui.loopCount.textContent='等待动作';
+        this.ui.loopTrace.textContent='…';
+    };
+    // Observe the real Base layer. Never advance the group from the test rig.
+    Lab.prototype.traceState=function(){
+        const t=this.trace,name=this.layer.activeState;
+        if(!name || name===t.states.at(-1))return;
+        if(t.states.length)t.changes++;
+        t.states.push(name);
+        if(t.states.length>4)t.states.shift();
+        this.ui.loopCount.textContent='切换 '+t.changes+' 次';
+        this.ui.loopTrace.textContent=t.states.join(' → ');
+    };
     Lab.prototype.speak=async function(){
         const ui=this.ui,row=this.voices[ui.voice.selectedIndex];
         this.cancel();
@@ -416,6 +467,7 @@ CtHumanTest.attributes.add('audioSources',{
         try{
             s.url=URL.createObjectURL(blob);
             s.time=0;
+            this.startTrace(false);
             if(s.only)this.play('idle',0);
             else this.request(ui.talk.value);
             this.app.fire('startTakling');
@@ -450,6 +502,8 @@ CtHumanTest.attributes.add('audioSources',{
     Lab.prototype.cancel=function(){
         const ui=this.ui;
         this.token++;
+        this.trace=null;
+        ui.loopTest.textContent='▶　持续测试讲解循环';
         if(this.speech){
             const speech=this.speech;
             this.speech=null;
@@ -505,12 +559,32 @@ CtHumanTest.attributes.add('audioSources',{
         if(!ui||!this.enabled||!this.role)return;
         this.elapsed+=dt;this.timer+=dt;this.frames++;
         if(!this.ready){
-            this.layer=this.model.anim?.baseLayer;
             this.waiting+=dt;
+            const model=this.model,script=model.script;
+            if(!modelReady(model)){
+                const id=model.model?.asset;
+                const reason=!model.model?'缺少 Model 组件':model.model.enabled===false?'Model 组件未启用':
+                    !id?'没有绑定模型资源':this.waiting>10?'模型尚未就绪，请核对模型绑定、Preload 和网络':'';
+                const ref=this.role.name+' / '+model.name+(id?' · 模型 #'+id:'');
+                const message=reason?ref+' · '+reason+'。'+(this.actors.length>1?'可切换其他角色。':''):'正在加载 '+ref+'…';
+                if(ui.notice.textContent!==message)this.note(message,!!reason);
+                return;
+            }
+            if(deferred.delete(script)){
+                script.enabled=true;
+                this.assistant=script.sdsAssistant;
+                this.waiting=0;
+                this.note('正在加载角色动作…');
+            }
+            this.layer=model.anim?.baseLayer;
             if(!(this.layer?.playable && this.connect())){
                 if(this.waiting>7)this.note('未发现可播放的 Base 动作，请检查状态机和动画资源。',true);
                 return;
             }
+        }
+        else if(this.refit && this.states.includes(this.layer.activeState)){
+            this.bounds();
+            this.refit=false;
         }
         if(this.route && !this.route.paused){
             const r=this.route;
@@ -578,6 +652,7 @@ CtHumanTest.attributes.add('audioSources',{
         this.camera();
         if(!this.closeup)this.floorLines();
         const l=this.layer;
+        if(this.trace)this.traceState();
         if(l.activeState!==this.lastState){
             this.lastState=l.activeState;ui.active.textContent=display(l.activeState);
             for(const name of Object.keys(this.buttons))this.buttons[name].classList.toggle('active',name===l.activeState);

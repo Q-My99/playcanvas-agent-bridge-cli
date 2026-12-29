@@ -133,6 +133,83 @@ test('导航自定义目标、单事件放行、走跑防重入、随机不连�
   v.playExact('idle_2');expect(layer.activeState).toBe('idle_2');
 });
 
+test('单次点位讲解按 Base 片段时钟轮换，暂停、过渡和结束不会误发',()=>{
+  const {v,a,layer,log,tick}=fixture({rows:make('idle','talk1','talk2','talk3')});
+  function frame(time){
+    v.postUpdate();
+    layer.activeStateCurrentTime=time;
+    tick();
+  }
+  a.playAnim('explain');
+  frame(0);frame(10); // no duration while loading
+  layer.activeStateDuration=5.1;
+  frame(5.08);
+  layer.playing=false;frame(5.1);
+  layer.playing=true;layer.transitioning=true;frame(5.12);
+  expect(log).toEqual(['explain']);
+  layer.transitioning=false;frame(5.13);
+  frame(.12);frame(5.1);frame(.1);frame(5.11);
+  expect(log).toEqual(['explain','explain2','explain3','explain']);
+  a.playAnim('idle');frame(6);
+  expect(log.at(-1)).toBe('host:idle');
+  expect(v.explainLoop).toBeNull();
+});
+
+test('点位接管清除先前排队的待机和同资源 stop，保留独立到达动作',()=>{
+  for(const same of [true,false]){
+    const {v,a}=fixture(),waiting=new Set(['idle','stop','walk']);
+    Object.assign(v.entity.anim,{
+      animationAssets:{'Base:idle':{asset:1},'Base:stop':{asset:same?1:4},'Base:explain':{asset:2},'Base:explain_1':{asset:3}},
+      parameters:{idle:{},stop:{}},getTrigger:key=>waiting.has(key),resetTrigger:key=>waiting.delete(key)
+    });
+    a.playAnim('explain');
+    expect([...waiting]).toEqual(same?['walk']:['stop','walk']);
+  }
+});
+
+test('讲解跳过缺失的片段，仅剩主动作时交给状态机自身循环',()=>{
+  const {v,a,layer,log,tick}=fixture({rows:make('idle','talk1','talk2','talk3')});
+  const clips=v.entity.anim.animationAssets={'Base:explain':{asset:1},'Base:explain3':{asset:3}};
+  a.playAnim('explain');
+  Object.assign(layer,{activeStateDuration:1,activeStateCurrentTime:1});
+  v.postUpdate();tick();v.postUpdate();tick();
+  delete clips['Base:explain3'];
+  v.postUpdate();tick();
+  expect(log).toEqual(['explain','explain3','explain']);
+  expect(v.explainLoop).toBeNull();
+});
+
+test('指定编号、导航接管、换控制器和外部切换均停止讲解轮换',()=>{
+  for(const interrupt of [
+    f=>f.v.playExact('explain_1'), f=>f.app.fire('navigator_reset'),
+    f=>{f.a._controller={};}, f=>{f.a._isMoving=true;},
+    f=>{f.layer.activeState='walk';}, f=>f.v.fire('disable'),
+    f=>{f.v.explainTarget='explain_1';f.a.playAnim('explain');}
+  ]){
+    const f=fixture();
+    f.a.playAnim('explain');f.v.postUpdate();
+    interrupt(f);f.v.postUpdate();
+    const length=f.log.length;
+    Object.assign(f.layer,{activeStateDuration:1,activeStateCurrentTime:2});
+    f.tick();f.tick();
+    expect(f.log).toHaveLength(length);
+    expect(f.v.explainLoop).toBeNull();
+  }
+});
+
+test('自动讲解换段后保留停音回待机的控制权',()=>{
+  const {v,layer,log,tick}=fixture({rows:make('idle','talk','talk_1')});
+  v.autoExplain=true;v.releaseDelay=0;
+  const slot={isPlaying:true};
+  v.entity.audioPlayer={getSlot:()=>slot};
+  v.entity.anim.animationAssets={'Base:idle':{asset:1},'Base:explain':{asset:2},'Base:explain_1':{asset:3}};
+  tick();v.postUpdate();
+  Object.assign(layer,{activeStateDuration:2,activeStateCurrentTime:2});
+  tick();v.postUpdate();slot.isPlaying=false;tick();
+  expect(log).toEqual(['explain','explain_1','idle']);
+  expect(v.explainLoop).toBeNull();
+});
+
 test('单动作保留原控制器，手动播放和独立语音联动可用',()=>{
   const {v,a,app,original,layer,log}=fixture({rows:make('idle','talk','walk')});
   expect(v.overrideEnabled).toBe(false);

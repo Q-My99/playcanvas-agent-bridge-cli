@@ -102,6 +102,12 @@ ctrl.overrideEnabled = false;        // 沿用助手默认行为
 
 已映射的导航事件延后一帧执行。同帧配套的 assistant_playAnim 合并为一次。新动作、换控制器、禁用与销毁会取消待执行请求。脚本只代理本实例的 playAnim，禁用后恢复。app 事件是广播，多角色独立点播建议通过各自的 controller 或 Model 脚本。显式调用 playExact 会取消待播的导航动作。
 
+## 讲解组轮换
+
+角色接管 `assistant_playAnim` 时，一次 `explain` 点播即可持续轮换已绑定的讲解组。各片段需要开启循环。脚本按 Base 层实际播放进度换段，沿用状态机过渡和顺序或随机设置。选择具体编号或调用 `playExact` 时只播放指定片段。单段动作沿用状态图。
+
+点位主动点播时，音频可以晚于动画开始。业务在讲解结束时发送 `idle`，其他动作、导航接管或更换控制器也能打断轮换。语音联动发起的讲解仍由语音联动处理停音。测试台只观察这套逻辑，不会定时补发动作指令。
+
 ## B 流程自动讲解
 
 新生成的模板始终挂载 ctAnimVariants。关闭自定义动作播放时仍可显式调用 playExact 或 playGroup。单动作默认沿用 sdsAssistant 的事件处理。勾选「有语音时自动讲解」后，ctAnimVariants 独立监听所选音槽（默认 assistant），识别整组待机和讲解，停音后默认等待 0.12 秒再退出自己触发的讲解。已有模板可继续使用原 ctExplainOnSpeech，重新生成时合并到 ctAnimVariants，避免重复监听。

@@ -4,8 +4,9 @@ import blink from '../runtime/BlinkEyes.js' with {type:'text'};
 import mouth from '../runtime/ctMouthDriver.js' with {type:'text'};
 import anim from '../runtime/ctAnimVariants.js' with {type:'text'};
 import explain from '../runtime/ctExplainOnSpeech.js' with {type:'text'};
+import {labSource} from './test-scene.js';
 
-export const sources={blinkEyes:blink,ctMouthDriver:mouth,ctAnimVariants:anim,ctExplainOnSpeech:explain};
+export const sources={blinkEyes:blink,ctMouthDriver:mouth,ctAnimVariants:anim,ctExplainOnSpeech:explain,ctHumanTest:labSource};
 // Published source hash of the original Tween implementation (before lifecycle cleanup).
 export const standardBlink=f=>f.hash?.toLowerCase?.()==='55818d397def01653c5cf3771107ac07' && f.registered.includes('blinkEyes');
 export const runtimeNames=['sdsAudioPlayer','sdsAssistant','sdsLipSync'];
@@ -18,6 +19,7 @@ const schema={
   blinkEyes:{...fields('string','leftEyeMorphName rightEyeMorphName'),...fields('number','blinkDelay blinkDuration blinkLoop')},
   ctMouthDriver:fields('string','mouthDriveMode profileV1'),
   ctExplainOnSpeech:{slotName:'string',releaseDelay:'number'},
+  ctHumanTest:{preferred:'entity',audioSources:'json'},
   ctAnimVariants:{rulesV1:'string',overrideEnabled:'boolean',randomize:'boolean',autoExplain:'boolean',
     ...Object.fromEntries(Object.entries(eventDefaults).map(([k,v])=>[k,typeof v])),
     ...Object.fromEntries(Object.keys(NAV).flatMap(event=>[['receive'+navSuffix(event),'boolean'],['target'+navSuffix(event),'string']]))}

@@ -4,7 +4,7 @@
     {
       "id": "custom-tools",
       "name": "Custom Tools",
-      "version": "1.8.1",
+      "version": "1.8.2",
       "apiVersion": 1,
       "minPcbridgeVersion": "0.9.3",
       "description": "标品数字人 · 动画与互动配置、工程依赖检查、TestScene 预览与面部调参",

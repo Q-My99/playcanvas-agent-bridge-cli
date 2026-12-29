@@ -398,8 +398,10 @@ export function scriptService(editor,destination,io=editorFiles(editor.api.globa
     const matching=report.files.filter(f=>f.registered.includes(name)||f.hints.includes(name)||f.file.toLowerCase()===file.toLowerCase());
     if(matching.length) {
       const f=matching[0];
-      if(matching.length!==1 || !f.preload || !f.registered.includes(name) || !f.info?.text ||
-          normal(f.info.text)!==normal(text))throw Error('已有同名或不同版本的测试脚本，请核对 '+matching.map(x=>'#'+x.id).join('、'));
+      if(matching.length!==1 || !f.preload || !f.registered.includes(name) || !f.info?.text)
+        throw Error('请在「工程依赖」核对测试脚本的重名、预加载和注册信息 '+matching.map(x=>'#'+x.id).join('、'));
+      if(normal(f.info.text)!==normal(text))
+        throw Error('测试脚本 #'+f.id+' 与当前版本不同。请在「工程依赖 → ctHumanTest」核对后选择「备份升级…」，再重新 Launch。');
       return f.id;
     }
     mustBeKnown(report);

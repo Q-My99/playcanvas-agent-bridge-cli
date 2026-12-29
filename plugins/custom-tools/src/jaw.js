@@ -68,21 +68,21 @@ export function jawTracks(track,layout) {
 
 const GLB=0x46546c67, JSON_CHUNK=0x4e4f534a, BIN=0x004e4942;
 const align=n=>Math.ceil(n/4)*4;
-function readGlb(input) {
+export function readGlb(input) {
   const view=new DataView(input);
   const u=off=>view.getUint32(off,true);
   if (input.byteLength<28 || u(0)!==GLB || u(4)!==2 || u(8)!==input.byteLength || u(16)!==JSON_CHUNK)
-    throw Error('只支持完整的 GLB 2.0 动画');
+    throw Error('只支持完整的 GLB 2.0 文件');
   const start=20+u(12);
   if (start+8>input.byteLength || u(start+4)!==BIN || start+8+u(start)!==input.byteLength)
-    throw Error('不支持多段或外部动画数据');
+    throw Error('不支持多段或外部 GLB 数据');
   const data=JSON.parse(new TextDecoder().decode(new Uint8Array(input,20,u(12))));
   if (data.buffers?.length!==1 || data.buffers[0].uri || data.buffers[0].byteLength>u(start) ||
       data.images?.some(x=>x.uri)) throw Error('需使用无外部依赖的 GLB');
   return {data,bin:new Uint8Array(input,start+8,u(start))};
 }
 
-function encodeGlb(d,parts) {
+export function encodeGlb(d,parts) {
   const bytes=parts.reduce((n,p)=>n+p.byteLength,0);
   d.buffers[0].byteLength=bytes;
   const json=new TextEncoder().encode(JSON.stringify(d));

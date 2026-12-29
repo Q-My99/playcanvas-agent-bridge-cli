@@ -1,4 +1,5 @@
-import {stripJaw, morphLayout, jawTracks, voiceLayout, reorderModel} from './jaw.js';
+import {stripJaw, morphLayout, jawTracks, voiceLayout, reorderModel, readGlb} from './jaw.js';
+import {inspectMorphNormals,repairMorphNormals} from './morph-normals.js';
 
 export async function loadTrack(registry,id,signal,type='animation') {
   const a=registry.get(id);
@@ -64,59 +65,100 @@ export function compareTracks(source,copy,layout,destination=layout) {
   return a.size;
 }
 
-async function readBytes(a) {
-  const response=await fetch(a.getFileUrl(),{cache:'no-cache'});
-  if (!response.ok) throw Error('读取动画 #'+a.id+' 失败 HTTP '+response.status);
-  return response.arrayBuffer();
+async function readBytes(a,signal) {
+  const controller=new AbortController(),cancel=()=>controller.abort();
+  if(signal?.aborted)throw Error('已取消');
+  signal?.addEventListener('abort',cancel,{once:true});
+  const timer=setTimeout(cancel,30000);
+  try {
+    const response=await fetch(a.getFileUrl(),{cache:'no-cache',signal:controller.signal});
+    if (!response.ok) throw Error();
+    return await response.arrayBuffer();
+  }catch {
+    throw Error('无法读取资源 #'+a.id+'，请核对文件及网络后重试');
+  }finally{
+    clearTimeout(timer);
+    signal?.removeEventListener('abort',cancel);
+  }
 }
 async function digest(buffer) {
   const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',buffer));
   return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 }
 
+export async function normalReport(runtime,id,signal) {
+  const model=runtime.assets.get(id);
+  if(model?.type!=='model')throw Error('主模型不存在');
+  const bytes=await readBytes(model,signal);
+  const report=inspectMorphNormals(bytes);
+  return {...report,id,hash:await digest(bytes)};
+}
+
+// A server may regenerate normals during import. Check the actual derivative,
+// including unrelated targets, before binding or changing any material slots.
+function modelSignature(buffer) {
+  const {data:d}=readGlb(buffer);
+  const attributes=attrs=>Object.keys(attrs).sort().map(key=>[key,d.accessors[attrs[key]].count]);
+  const meshes=d.meshes.map(mesh=>mesh.primitives.map(p=>[
+    attributes(p.attributes),d.accessors[p.indices]?.count,mesh.extras?.targetNames,p.targets?.map(attributes)
+  ]));
+  const bones=d.skins?.map(skin=>skin.joints.map(index=>d.nodes[index]?.name));
+  return JSON.stringify([meshes,bones]);
+}
+
 // Use the same scene conversion as the self-hosted editor. It emits model
 // and animation assets. Only verified derivatives are referenced by the role.
-export async function prepareClips({assets,runtime,modelId,ids,folderId,guard,progress,created}) {
+export async function prepareClips({assets,runtime,modelId,ids,folderId,guard,progress,created,
+  repairJaw=true,normals,roleFolderId=folderId}) {
   const registry=runtime.assets, original=registry.get(modelId);
-  const layout=morphLayout(original.resource), destination=voiceLayout(layout);
+  const layout=morphLayout(original.resource);
   const replacements=new Map();
-  const selected=[...new Set(ids)];
-  const conflicts=await inspectClips(runtime,modelId,selected);
-  if (!conflicts.length) return {modelId,replacements};
-  const parent=assets.get(folderId);
-  if (parent?.get('type')!=='folder') throw Error('缺少输出目录');
-  const moveJaw=[...layout.values()].some(x=>x.includes('jawOpen') && x.at(-1)!=='jawOpen');
+  const selected=repairJaw?[...new Set(ids)]:[];
+  const conflicts=repairJaw?await inspectClips(runtime,modelId,selected):[];
+  if (!conflicts.length && !normals) return {modelId,replacements};
+  const moveJaw=conflicts.length>0 && [...layout.values()].some(x=>x.includes('jawOpen') && x.at(-1)!=='jawOpen');
+  const destination=moveJaw?voiceLayout(layout):layout;
   // Reject ambiguous numeric tracks before uploading anything.
-  for (const id of selected) {
+  for (const id of conflicts.length?selected:[]) {
     const track=registry.get(id).resource;
     if (!conflicts.includes(id)) compareTracks(track,track,layout,destination);
     if (conflicts.includes(id) && Object.keys(assets.get(id).get('data.events')||{}).length)
       throw Error('动画含事件，为避免丢失请先在源文件移除 jawOpen #'+id);
   }
-  guard();
-  let folder=assets.list().find(a=>a.get('path')?.at(-1)===folderId &&
-    a.get('type')==='folder' && a.get('name')==='CTJawFree');
-  if (!folder) {
-    folder=await assets.createFolder({name:'CTJawFree',folder:parent});
-    created.push(Number(folder.get('id')));
-  }
-  const group=Number(folder.get('id'));
   async function convert(id,type,transform) {
     guard();
+    const fix=type==='model' && normals;
+    const dir=fix?'CTMorphNormals':'CTJawFree',parentId=fix?roleFolderId:folderId;
+    const parent=assets.get(parentId);
+    if (parent?.get('type')!=='folder') throw Error('缺少输出目录');
     const src=assets.get(id);
     const version=src.get('file.hash');
-    const out=transform(await readBytes(registry.get(id)),layout);
+    const input=await readBytes(registry.get(id));
+    if(fix && (normals.id!==id || normals.hash!==await digest(input)))throw Error('主模型已变更，请重新检测表情法线');
+    const out=transform(input,layout);
     const hash=await digest(out);
-    const filename='CTJawFree_'+id+'_'+hash.slice(0,12)+'.glb';
+    const filename=dir+'_'+id+'_'+hash.slice(0,12)+'.glb';
     guard();
     if (src.get('file.hash')!==version) throw Error('资源已变动，请重新扫描');
-    let scene=assets.list().find(a=>a.get('path')?.includes(group) && a.get('type')==='scene' && a.get('name')===filename);
+    const dirs=assets.list().filter(a=>a.get('path')?.at(-1)===parentId && a.get('name')===dir);
+    if(dirs.length>1 || (dirs.length && dirs[0].get('type')!=='folder'))throw Error(dir+' 目录重名，请先整理');
+    let folder=dirs[0];
+    if (!folder) {
+      folder=await assets.createFolder({name:dir,folder:parent});
+      created.push(Number(folder.get('id')));
+    }
+    guard();
+    const group=Number(folder.get('id'));
+    if(!group || folder.get('path')?.at(-1)!==parentId)throw Error('无法确认副本目录');
+    const matches=assets.list().filter(a=>a.get('path')?.includes(group) && a.get('type')==='scene' && a.get('name')===filename);
+    if(matches.length>1)throw Error('存在多个同名副本，请检查 '+dir);
+    let scene=matches[0];
     if (!scene) {
       const file=new File([out],filename,{type:'model/gltf-binary'});
       scene=await assets.upload({name:filename.slice(0,-4),type:'scene',filename,file,folder,preload:false},
         {useContainers:false,createFBXFolder:true,overwriteTexture:false,overwriteAnimation:false,
           overwriteModel:false,overwriteMaterial:false,useGlb:true,animUseFbxFilename:true});
-      if (!scene) throw Error('未收到导入结果，请检查 CTJawFree 目录');
+      if (!scene) throw Error('未收到导入结果，请检查 '+dir+' 目录');
       created.push(Number(scene.get('id')));
     }
     const sourceId=Number(scene.get('id'));
@@ -139,11 +181,19 @@ export async function prepareClips({assets,runtime,modelId,ids,folderId,guard,pr
           if (resource.meshInstances.length!==original.resource.meshInstances.length ||
               [...destination].some(([key,names])=>JSON.stringify(actual.get(key))!==JSON.stringify(names)))
             throw Error('模型网格或表情顺序不一致 #'+cid);
+          if(fix) {
+            const copy=await readBytes(registry.get(cid));
+            guard();
+            if(modelSignature(copy)!==modelSignature(out) || inspectMorphNormals(copy).issues.length)
+              throw Error('导入后网格或表情法线不符合预期，已停止绑定 #'+cid);
+            if(assets.get(id)?.get('file.hash')!==version)throw Error('主模型已变更，请重新检测');
+          }
           const wanted=src.get('data.mapping')||[], mapping=child.get('data.mapping')||[];
           if (wanted.length!==mapping.length) throw Error('材质槽数不一致 #'+cid);
           if (JSON.stringify(mapping)!==JSON.stringify(wanted)) {
             if (mapping.some(m=>m.material!=null)) throw Error('副本材质已有修改，请检查 #'+cid);
-            child.set('data.mapping',structuredClone(wanted));
+            child.set('data.mapping',structuredClone(wanted),{history:true});
+            if(JSON.stringify(child.get('data.mapping'))!==JSON.stringify(wanted))throw Error('材质映射回读失败 #'+cid);
           }
         }
         return cid;
@@ -156,9 +206,13 @@ export async function prepareClips({assets,runtime,modelId,ids,folderId,guard,pr
     progress('保留眨眼和身体动作 · '+assets.get(id).get('name'));
     replacements.set(id,await convert(id,'animation',stripJaw));
   }
-  if (moveJaw) {
-    progress('为语音预留 jawOpen，核对模型和材质');
-    modelId=await convert(modelId,'model',reorderModel);
+  if (moveJaw || normals) {
+    progress(normals?'生成表情法线修复副本，核对表情与材质':'为语音预留 jawOpen，核对模型和材质');
+    modelId=await convert(modelId,'model',input=>{
+      const fixed=normals?repairMorphNormals(input):input;
+      if(normals && fixed===input)throw Error('未检出需修复的表情法线，请重新检测');
+      return moveJaw?reorderModel(fixed,layout):fixed;
+    });
   }
   guard();
   return {modelId,replacements};
