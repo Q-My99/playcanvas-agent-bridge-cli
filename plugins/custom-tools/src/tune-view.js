@@ -117,7 +117,7 @@ export function mountTune(host,editor,runtime,api,wizard,viewport) {
     notice.hidden=!missing.length;
     if(missing.length){
       notice.append(node('span','缺少有效动画 · '+missing.map(r=>actionName(r.key)).join('、'),'warn'));
-      const choices=session.suggestions.filter(item=>missing.some(r=>r.key===item.key));
+      const choices=session.suggestions.filter(item=>session.clips.get(item.id)?.verified&&missing.some(r=>r.key===item.key));
       if(choices.length){
         const fill=node('button','从模板补齐 '+choices.length+' 项','ct-soft');
         fill.dataset.tuneRestore='';
@@ -125,7 +125,7 @@ export function mountTune(host,editor,runtime,api,wizard,viewport) {
         fill.onclick=()=>{
           for(const item of choices){
             const row=draft.rows.find(r=>r.key===item.key);
-            if(row&&!session.clips.has(row.id))row.id=item.id;
+            if(row&&!session.clips.has(row.id)&&session.clips.get(item.id)?.verified)row.id=item.id;
           }
           renderActions();changed();
         };
@@ -138,13 +138,26 @@ export function mountTune(host,editor,runtime,api,wizard,viewport) {
     function selectClip(id){
       const select=node('select');
       option(select,'选择动画…',0);
+      const repairs=[];
       for(const clip of session.clips.values()){
         const original=/^CTAnimationFix_(\d+)_/.exec(clip.name)?.[1];
         const label=original?(session.clips.get(+original)?.name||'动画')+' · 道具修复':clip.name;
         option(select,label+'  #'+clip.id,clip.id);
+        if(clip.propCopy)repairs.push([clip,select.lastElementChild]);
       }
       if(id&&!session.clips.has(id))option(select,'已丢失 #'+id,id);
       select.value=String(id||0);
+      // A model can be reimported while the draft is open. Show a stale
+      // selection in its current slot only, never in the list of new choices.
+      select.onfocus=()=>{
+        for(const [clip,item] of repairs){
+          if(clip.verified)continue;
+          if(!item.selected){item.remove();continue;}
+          item.textContent='道具副本需重新验证 #'+clip.id;
+          item.disabled=true;
+        }
+      };
+      select.onfocus();
       return select;
     }
     for(const row of draft.rows){

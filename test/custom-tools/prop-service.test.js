@@ -40,11 +40,11 @@ function fixture(){
       set(k,v){writes.push([id,k]);data[k]=v;}};
     db.set(id,a);return a;
   }
-  const scan=id=>catalog([...db.values()].map(a=>({...a.data,propFor:verifiedModels(a),source:a.data.source_asset_id})),id);
+  const scan=id=>catalog([...db.values()].map(a=>({...a.data,propFor:verifiedModels(a,db),source:a.data.source_asset_id})),id);
   const leaf={name:'Present',getLocalScale:()=>({x:0,y:0,z:0})};
   const model={graph:{name:'Rig',children:[leaf]},meshInstances:[{node:leaf},{node:{name:'Body'}}]};
   add(1,'folder','Role',[]);add(2,'model','Role',[1]);
-  registry.set(2,{type:'model',resource:model});
+  registry.set(2,{type:'model',resource:model,file:{hash:'v2'}});
   const glb=encodeGlb({asset:{version:'2.0'},buffers:[{}],nodes:[{name:'Rig'}],
     bufferViews:[{buffer:0,byteLength:8},{buffer:0,byteOffset:8,byteLength:24}],
     accessors:[{bufferView:0,componentType:5126,count:2,type:'SCALAR'},{bufferView:1,componentType:5126,count:2,type:'VEC3'}],
@@ -83,6 +83,45 @@ test('只检测不写入，主动选择单项才创建，副本可复用且不�
   f.db.get(12).data.file.hash='changed';
   expect(f.scan(1).propClips).toHaveLength(0);
   expect(()=>f.scan(10)).toThrow('原始角色目录');
+});
+test('同 ID 重导入主模型后旧副本失效，重新检测核验后可复用原副本',async()=>{
+  const f=fixture(),report=await f.inspect(),keys=[issueKey(report.issues[0])];
+  await f.copy(report,keys);
+  const clip=f.db.get(12);
+  expect(f.scan(1).propClips.map(x=>x.id)).toEqual([12]);
+  f.db.get(2).data.file.hash='v2-new';
+  expect(f.scan(1).propClips).toHaveLength(0);
+  await expect(f.copy(report,keys)).rejects.toThrow('重新检测');
+  await expect(f.inspect()).rejects.toThrow('同步');
+  f.registry.get(2).file.hash='v2-new';
+  const next=await f.inspect();
+  expect(f.scan(1).propClips).toHaveLength(0);
+  expect((await f.copy(next,keys)).copies).toEqual([{id:5,cid:12}]);
+  expect(f.uploads).toHaveLength(1);
+  expect(verifiedModels(clip,f.db)).toEqual([2]);
+  clip.data.tags=['other','ct-prop-verified-2-v12'];
+  expect(f.scan(1).propClips).toHaveLength(0);
+});
+test('主模型版本缺失时仅报告道具风险，不允许创建或标记副本',async()=>{
+  for(const edit of [f=>delete f.db.get(2).data.file.hash,f=>delete f.registry.get(2).file.hash]){
+    const f=fixture();
+    edit(f);
+    const report=await f.inspect();
+    expect(report.issues[0].repairable).toBe(false);
+    await expect(f.copy(report,[issueKey(report.issues[0])])).rejects.toThrow();
+    expect(f.uploads).toEqual([]);expect(f.writes).toEqual([]);
+  }
+});
+test('导入副本期间主模型同 ID 换版不得给新模型写入旧标记',async()=>{
+  const f=fixture(),report=await f.inspect(),assets=f.editor.api.globals.assets,upload=assets.upload;
+  assets.upload=async o=>{
+    const scene=await upload(o);
+    f.db.get(2).data.file.hash=f.registry.get(2).file.hash='new-model';
+    return scene;
+  };
+  await expect(f.copy(report,[issueKey(report.issues[0])])).rejects.toThrow('重新检测');
+  expect(f.writes).toEqual([]);
+  expect(f.scan(1).propClips).toHaveLength(0);
 });
 test('检查后修改动作、变更来源、未确认模型或无权限时拒绝写入',async()=>{
   for(const edit of [

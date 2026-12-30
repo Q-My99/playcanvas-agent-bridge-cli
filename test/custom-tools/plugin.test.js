@@ -160,6 +160,32 @@ test('生成 Template 等待期间图、动画或实体映射被替换，不得�
   }
 });
 
+test('主模型同 ID 换版后，生成预检拒绝已选修复副本，移出目录也不会被当成原片',async()=>{
+  const f=fixture();
+  const model=f.observer({...f.db.get(3).data,file:{hash:'model-1'}});
+  f.db.set(3,model);
+  f.db.set(75,f.observer(asset(75,'folder','CTAnimationFix',[1,2])));
+  f.db.set(76,f.observer(asset(76,'scene','CTAnimationFix_6_123456789abc.glb',[1,2,75])));
+  const clip=f.observer({...asset(77,'animation','walk',[1,2,75]),source_asset_id:76,file:{hash:'clip-2'},
+    tags:['ct-prop-verified-v2-3-model-1:clip-2']});
+  f.db.set(77,clip);
+  f.state.catalog=f.api.scan(1);
+  expect(f.state.catalog.propClips.map(x=>x.id)).toEqual([77]);
+  f.state.rows.find(x=>x.key==='walk').id=77;
+  expect(check(f.state).errors).toEqual([]);
+  model.data.file.hash='model-2';
+  expect(f.api.scan(1).propClips).toEqual([]);
+  expect(check(f.state).errors.join(' ')).toContain('道具副本验证已失效');
+  await expect(f.run()).rejects.toThrow(/缺少动画|副本/);
+  clip.data.path=[1,2];
+  clip.data.tags=['ct-prop-verified-3-clip-2'];
+  const updated=f.api.scan(1);
+  expect(updated.clips.some(x=>x.id===77)).toBe(false);
+  expect(updated.propClips).toEqual([]);
+  await expect(f.run()).rejects.toThrow(/缺少动画|副本/);
+  expect(f.log).toEqual([]);
+});
+
 test('保留目录大小写变化或修复来源移走时不将副本作为原片候选',()=>{
   const extra=[
     asset(73,'folder','ctanimationfix',[1,2]),asset(74,'animation','walk',[1,2,73]),

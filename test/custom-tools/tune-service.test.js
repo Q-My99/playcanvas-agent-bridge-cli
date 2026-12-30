@@ -1,5 +1,6 @@
 import {test,expect} from 'bun:test';
 import {motionEditor} from '../../plugins/custom-tools/src/tune-service.js';
+import {verifiedTag} from '../../plugins/custom-tools/src/prop-service.js';
 import {graph,mapping,resolveRows} from '../../plugins/custom-tools/src/core.js';
 import {variantAttributes} from '../../plugins/custom-tools/src/variants.js';
 import {completePairs} from '../../plugins/custom-tools/src/transitions.js';
@@ -209,12 +210,55 @@ test('同步模板和同源实例时保留其他实例的单独绑定，模板�
     expect(f.attrs(c).targetWait).toBe('huishou');
   }
   expect(sibling.data.components.anim.animationAssets['Base:walk'].asset).toBe(38);
-  expect(f.attrs(sibling.data.components).targetWait).toBe('idle');
+  expect(f.attrs(sibling.data.components).targetWait).toBe('huishou');
   const template=f.read('t:22');
   row(template.draft,'run').id=38;
   await f.service.save(template.review());
   for(const c of [f.model,f.child.data.components,sibling.data.components])
     expect(c.anim.animationAssets['Base:run'].asset).toBe(38);
+});
+
+test('选中实例已有覆盖时以原模板判断其他实例的动画、导航和播放参数继承，支持整组撤销',async()=>{
+  const f=fixture(),selected=f.child.data.components,follow=f.instance('follow').child.data.components;
+  const custom=f.instance('custom').child.data.components,disabled=f.instance('disabled').child.data.components;
+  const walk=c=>c.anim.animationAssets['Base:walk'];
+  for(const c of [selected,custom]){
+    walk(c).asset=38;
+    Object.assign(f.attrs(c),{targetWait:'bixin',releaseDelay:.5});
+  }
+  f.attrs(disabled).receiveWait=false;
+  const before=f.snapshot(),{draft,review}=f.read();
+  row(draft,'walk').id=37;
+  draft.navTargets.navigator_wait='huishou';
+  draft.eventOptions.releaseDelay=.7;
+  const plan=review(true);
+  expect(f.snapshot()).toEqual(before);
+  await f.service.save(plan);
+  for(const c of [f.model,selected,follow]){
+    expect(walk(c).asset).toBe(37);
+    expect(f.attrs(c)).toMatchObject({receiveWait:true,targetWait:'huishou',releaseDelay:.7});
+  }
+  expect(walk(custom).asset).toBe(38);
+  expect(f.attrs(custom)).toMatchObject({receiveWait:true,targetWait:'bixin',releaseDelay:.5});
+  expect(walk(disabled).asset).toBe(37);
+  expect(f.attrs(disabled)).toMatchObject({receiveWait:false,targetWait:'idle',releaseDelay:.7});
+  const after=f.snapshot();
+  f.history[0].undo();expect(f.snapshot()).toEqual(before);
+  f.history[0].redo();expect(f.snapshot()).toEqual(after);
+});
+
+test('选中实例与模板原动画不同时，撤销前也需核对模板独有的原动画',async()=>{
+  const f=fixture();
+  f.model.anim.animationAssets['Base:walk'].asset=39;
+  f.instance('follower');
+  const {session,draft,review}=f.read();
+  expect(session.clips.has(39)).toBe(false);
+  row(draft,'walk').id=37;
+  await f.service.save(review(true));
+  f.db.delete(39);
+  const after=f.snapshot();
+  expect(()=>f.history[0].undo()).toThrow('变化');
+  expect(f.snapshot()).toEqual(after);
 });
 
 test('新增自定义动作要求同步关联模板，能一次撤销和重做，未关联的共享状态机拒绝新增',async()=>{
@@ -312,15 +356,43 @@ test('模板变更一组导航开关和目标时保留实例单独设置的整�
   expect(own.targetWait).toBe('bixin');
 });
 
+test('主模型同 ID 重导后旧道具副本不可新绑、补齐或复用，原绑定保留',()=>{
+  const f=fixture(),asset=f.db.get(37).data;
+  f.db.set(51,{get:k=>({id:51,type:'folder',name:'CTAnimationFix',path:[1,2]})[k]});
+  asset.path=[1,2,51];asset.tags=['ct-prop-verified-4-version-37'];
+  f.model.anim.animationAssets['Base:walk'].asset=37;
+  delete f.child.data.components.anim.animationAssets['Base:walk'];
+  expect(f.read().session.suggestions).toEqual([]);
+  asset.tags=[verifiedTag(4,'version-4','version-37')];
+  const pending=f.read().session;
+  expect(pending.suggestions).toEqual([{key:'walk',id:37}]);
+  f.db.get(4).data.file.hash='reimport';
+  expect(pending.clips.get(37).verified).toBe(false);
+  const fresh=f.read();
+  expect(fresh.session.suggestions).toEqual([]);
+  expect(fresh.session.clips.has(37)).toBe(false);
+  asset.path=[1,2];
+  expect(f.read().session.clips.has(37)).toBe(false);
+  const template=f.read('t:22');
+  expect(template.session.clips.get(37).verified).toBe(false);
+  row(template.draft,'run').id=37;
+  expect(()=>template.review()).toThrow('验证已失效');
+  expect(f.model.anim.animationAssets['Base:walk'].asset).toBe(37);
+  expect(f.writes).toEqual([]);
+  f.db.set(52,{get:key=>key==='name'?'CTAnimationFix_6_123456789abc.glb':undefined});
+  asset.source_asset_id=52;asset.tags=[];
+  expect(f.read().session.clips.has(37)).toBe(false);
+});
+
 test('保存前资源被移动、验证标记失效或增加事件时不绑定旧的修复副本',async()=>{
-  for(const modify of [a=>a.tags=[],a=>a.data.events=[{name:'new'}],a=>a.path=[100]]){
+  for(const modify of [a=>a.tags=[],a=>a.data.events=[{name:'new'}],a=>a.path=[100],(_,f)=>f.db.get(4).data.file.hash='reimport']){
     const f=fixture(),asset=f.db.get(37).data;
     f.db.set(51,{get:k=>({id:51,type:'folder',name:'CTAnimationFix',path:[1,2]})[k]});
-    asset.path=[1,2,51];asset.tags=['ct-prop-verified-4-version-37'];
+    asset.path=[1,2,51];asset.tags=[verifiedTag(4,'version-4','version-37')];
     const {draft,review}=f.read();
     row(draft,'walk').id=37;
     const request=review();
-    modify(asset);
+    modify(asset,f);
     await expect(f.service.save(request)).rejects.toThrow(/变化|失效/);
     expect(f.writes).toEqual([]);
   }

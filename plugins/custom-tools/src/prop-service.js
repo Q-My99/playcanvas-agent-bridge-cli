@@ -5,11 +5,25 @@ import {resolveRows} from './core.js';
 
 const folderName='CTAnimationFix';
 const tag='ct-prop-verified-';
-export function verifiedModels(a){
+const validHash=value=>typeof value==='string'&&/^[^:\s]+$/.test(value);
+export const verifiedTag=(modelId,modelHash,clipHash)=>tag+'v2-'+modelId+'-'+modelHash+':'+clipHash;
+export function hasPropTag(a){
+  const tags=a.get('tags');
+  return Array.isArray(tags)&&tags.some(t=>typeof t==='string'&&t.startsWith(tag));
+}
+// Legacy tags identify generated assets, but never prove compatibility with
+// the current skeleton. Reuse requires the exact model and clip revisions.
+export function verifiedModels(a,assets){
   const tags=a.get('tags'),hash=a.get('file.hash');
-  if(!Array.isArray(tags)||!hash||Object.keys(a.get('data.events')||{}).length)return [];
-  return tags.filter(t=>typeof t==='string' && t.startsWith(tag) && t.endsWith('-'+hash))
-    .map(t=>Number(t.slice(tag.length,-hash.length-1))).filter(n=>Number.isSafeInteger(n)&&n>0);
+  if(!Array.isArray(tags)||!validHash(hash)||Object.keys(a.get('data.events')||{}).length)return [];
+  const ids=new Set();
+  for(const t of tags){
+    const id=typeof t==='string'?Number(/^ct-prop-verified-v2-([1-9]\d*)-/.exec(t)?.[1]):NaN;
+    if(!Number.isSafeInteger(id))continue;
+    const model=assets.get(id),modelHash=model?.get('file.hash');
+    if(model?.get('type')==='model'&&validHash(modelHash)&&t===verifiedTag(id,modelHash,hash))ids.add(id);
+  }
+  return [...ids];
 }
 export const issueKey=issue=>JSON.stringify([issue.id,issue.path]);
 
@@ -17,6 +31,10 @@ export const issueKey=issue=>JSON.stringify([issue.id,issue.path]);
 // a prop's use (e.g. a custom gesture), but are never selected as targets.
 export function propService(editor,runtime,same,scan){
   const assets=editor.api.globals.assets,registry=runtime.assets;
+  function modelRevision(id){
+    const model=assets.get(id),hash=model?.get('file.hash');
+    return model?.get('type')==='model'&&validHash(hash)&&registry.get(id)?.file?.hash===hash?hash:null;
+  }
   function stale(id){
     const editorHash=assets.get(id)?.get('file.hash'),loadedHash=registry.get(id)?.file?.hash;
     return !!(editorHash && loadedHash && editorHash!==loadedHash);
@@ -30,9 +48,9 @@ export function propService(editor,runtime,same,scan){
     const refs=[s.modelId,...new Set(rows.map(r=>r.id))].map(id=>{
       const a=assets.get(id);
       return [id,a?.get('type'),a?.get('file.hash'),a?.get('file.filename'),a?.get('source_asset_id'),
-        a?.get('path'),a?.get('data.events'),a?.get('name'),stale(id)];
+        a?.get('path'),a?.get('data.events'),a?.get('name'),stale(id),a&&verifiedModels(a,assets)];
     });
-    return {rows,stamp:JSON.stringify([s.context,s.catalog.folder.id,s.catalog.graphFolder.id,rows,refs])};
+    return {rows,stamp:JSON.stringify([s.context,s.catalog.folder.id,s.catalog.graphFolder.id,rows,refs,modelRevision(s.modelId)])};
   }
   async function inspect(s,signal){
     const {rows,stamp}=snapshot(s),tracks=new Map();
@@ -55,7 +73,10 @@ export function propService(editor,runtime,same,scan){
     const result=detectProps(model,rows,tracks);
     for(const issue of result.issues){
       const a=assets.get(issue.id);
-      if(!a?.get('file.hash') || !/\.glb$/i.test(a.get('file.filename')||'') ||
+      if(!modelRevision(s.modelId)){
+        issue.repairable=false;
+        issue.reason='主模型版本尚未同步，请重新检测';
+      }else if(!a?.get('file.hash') || !/\.glb$/i.test(a.get('file.filename')||'') ||
         Object.keys(a.get('data.events')||{}).length){
         issue.repairable=false;
         issue.reason='含动画事件或没有可核对的 GLB 文件，仅提示';
@@ -64,10 +85,10 @@ export function propService(editor,runtime,same,scan){
     return {...result,stamp,count:tracks.size};
   }
   async function copy(s,report,selected,progress){
-    const folderId=s.catalog.folder.id;
+    const folderId=s.catalog.folder.id,modelHash=modelRevision(s.modelId);
     function guard(){
       if(!same(s)||s.cancelled?.()||!editor.call('permissions:write'))throw Error('场景或编辑权限已变化');
-      if(!s.confirmed || snapshot(s).stamp!==report.stamp)throw Error('模型或动画已变化，请重新检测');
+      if(!s.confirmed || !modelHash || snapshot(s).stamp!==report.stamp)throw Error('模型或动画已变化，请重新检测');
     }
     guard();
     const current=scan(folderId);
@@ -110,10 +131,11 @@ export function propService(editor,runtime,same,scan){
             compareTracks(track,resource,null,null,paths);
             if(Object.keys(child.get('data.events')||{}).length)throw Error('副本已有自定义事件');
             const hash=child.get('file.hash');
-            if(!hash)throw Error('副本版本尚未同步，请重试');
-            const tags=child.get('tags')||[],mark=tag+s.modelId+'-'+hash;
+            if(!validHash(hash))throw Error('副本版本尚未同步，请重试');
+            guard();
+            const tags=child.get('tags')||[],mark=verifiedTag(s.modelId,modelHash,hash);
             if(!tags.includes(mark))child.set('tags',[...tags,mark],{history:true});
-            if(!verifiedModels(child).includes(s.modelId))throw Error('未能标记已验证的副本');
+            if(!verifiedModels(child,assets).includes(s.modelId))throw Error('未能标记已验证的副本');
           }});
         copies.push({id,cid});
       }catch(e){

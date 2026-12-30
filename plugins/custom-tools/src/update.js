@@ -1,6 +1,7 @@
 import {verifyModel} from './verify.js';
 import {components,graph,graphName,modelRotation} from './core.js';
 import {fingerprint,keepsId,suggest} from './conflicts.js';
+import {verifiedModels} from './prop-service.js';
 
 const idOf=a=>Number(a.get('id'));
 const copy=x=>structuredClone(x);
@@ -222,7 +223,8 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
   // Observers can still return their last value after removal from the registry.
   // Pin actual input assets and all uploaded replacements through the final check.
   const uploaded=new Map();
-  const sourceVersion=a=>stable([a.get('type'),a.get('path'),a.get('file.hash'),a.get('data.mapping'),a.get('data.events')]);
+  const sourceVersion=a=>stable([a.get('type'),a.get('path'),a.get('file.hash'),a.get('data.mapping'),a.get('data.events'),
+    a.get('source_asset_id'),verifiedModels(a,assets)]);
   const sources=[...new Set([s.modelId,...s.rows.map(row=>row.id)])].map(id=>{
     const a=assets.get(id);
     if(!a)throw Error('模型或动画 #'+id+' 已移除，请重新扫描');

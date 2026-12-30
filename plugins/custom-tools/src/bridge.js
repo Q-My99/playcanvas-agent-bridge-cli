@@ -8,7 +8,7 @@ import {fingerprint} from './conflicts.js';
 import {checkOtherScenes,validateChoices,updateExisting} from './update.js';
 import {inspectWorkflow,workflowErrors} from './workflow.js';
 import {modelPreloadPlan,enablePreload} from './first-frame.js';
-import {propService,verifiedModels} from './prop-service.js';
+import {hasPropTag,propService,verifiedModels} from './prop-service.js';
 
 const delay = ms => new Promise(done => setTimeout(done,ms));
 async function waitFor(fn, label) {
@@ -43,7 +43,8 @@ export function bridge(editor, pc, runtime, config) {
   const scan = id => catalog(assets.list().map(a => ({
     id:Number(a.get('id')),type:a.get('type'),name:a.get('name'),
     path:(a.get('path') || []).map(Number),source:a.get('source_asset_id'),preload:a.get('preload'),
-    propFor:a.get('type')==='animation'?verifiedModels(a):undefined
+    propCopy:a.get('type')==='animation'&&hasPropTag(a),
+    get propFor(){return this.propCopy&&assets.get(this.id)===a?verifiedModels(a,assets):[];}
   })),id);
   const props=propService(editor,runtime,same,scan);
   async function ensureTemplateFolder(folderId,guard) {
@@ -218,7 +219,7 @@ export function bridge(editor, pc, runtime, config) {
     const sourceIds=[...new Set([s.modelId,...s.rows.map(row=>row.id)].filter(Boolean))];
     const sourceStamp=()=>JSON.stringify(sourceIds.map(id=>{
       const a=assets.get(id);
-      return a&&[id,a.get('name'),a.get('path'),a.get('type'),a.get('file.hash'),a.get('data.mapping'),a.get('data.events'),a.get('source_asset_id'),verifiedModels(a)];
+      return a&&[id,a.get('name'),a.get('path'),a.get('type'),a.get('file.hash'),a.get('data.mapping'),a.get('data.events'),a.get('source_asset_id'),verifiedModels(a,assets)];
     }));
     const initialSources=sourceStamp();
     let templateFolderId=s.catalog.templateFolder?.id;

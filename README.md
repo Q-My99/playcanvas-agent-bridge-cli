@@ -289,6 +289,8 @@ In **动画设置**, assign clips, add custom actions and configure playback at 
 
 To fine-tune an existing character, select its root, Model or Template and open **Custom → 数字人动画微调**. This reads existing clips, custom actions, playback rules and directional transitions. Edit a single transition at the intersection of the source row and destination column, then review and save in place. Timing, speed and loop settings affect all users of the state graph.
 
+When syncing an instance to its template, other linked instances follow changes only for fields matching the previous template values. Each navigation switch and its target are compared together.
+
 Generation and fine-tuning check template mappings, clip references and concurrent edits. When rebuilding TestScene from a scene instance, the plugin remaps bone references and synchronizes the mouth curves associated with the selected actions. If multiple test instances use the same template, select the intended instance in TestScene.
 
 For an older instance missing animation bindings, use **从模板补齐** to fill the draft from matching template slots when their references can be verified. Review the draft before saving.
@@ -302,6 +304,8 @@ The dependency panel separates updates required to build TestScene from optional
 Backup verification supports redirected text downloads on self-hosted deployments. When retrying an upgrade, the plugin can reuse a matching backup in the new backup folder or the original location after verifying the full contents against the current script.
 
 The prop check flags props that may stay visible when an action is interrupted. The check is advisory. Select individual issues and click **生成修复副本** to create separate GLB copies, then choose a verified copy manually in the animation dropdown above. Character generation never starts prop repair or switches clips automatically.
+
+Repair verification covers the model ID and the file revisions of both the model and the repaired clip. If either file changes or the copy lacks a model revision, select the original clip, check it again and regenerate the repair before assigning the copy.
 In **讲解 → 持续测试讲解循环**, one silent `explain` command starts the group. The panel shows the last four actual Base states and the number of switches. Stop to return to idle. **播放讲解** uses the same display with audio. Existing projects need the updated `ctHumanTest.js` and `ctAnimVariants.js`.
 Under **角色与模型 → 修复异常表情法线**, the plugin checks GLB eye and jaw morphs for unexpected shading changes across the body. Opt in to bind a repaired model during generation, or click **单独生成副本** to save a copy under `CTMorphNormals` without changing the scene or template.
 Generation enables preload on the character model, its mapped materials and their 2D textures. This keeps placeholder textures out of the first frame. For existing characters, use **角色与模型 → 首帧预加载 → 补齐预加载** and rebuild the TinyApp. Shared assets use the same preload flag across the project.

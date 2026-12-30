@@ -570,6 +570,31 @@ test('第二份备份完成时若首份备份丢失或已变更，不更新原�
   }
 });
 
+test('备份期间移除道具副本的验证标记，不向旧模板和实例绑定该副本',async()=>{
+  const f=setup();
+  f.db.get(3).set('file',{hash:'model-1'});
+  f.add(75,'folder','CTAnimationFix',[1,2]);
+  f.add(76,'scene','CTAnimationFix_4_123456789abc.glb',[1,2,75]);
+  const clip=f.add(77,'animation','walk',[1,2,75]);
+  clip.set('source_asset_id',76);
+  clip.set('file',{hash:'clip-2'});
+  clip.set('tags',['ct-prop-verified-v2-3-model-1:clip-2']);
+  f.s.catalog=f.api.scan(1);
+  Object.assign(f.s.rows.find(r=>r.key==='walk'),{id:77,fallback:false});
+  f.s.repair=false;
+  f.choose('backup');
+  const prior=[f.graphAsset,f.template,...f.tree.values()].map(a=>a.json());
+  const upload=f.assets.upload;
+  f.assets.upload=async options=>{
+    const result=await upload(options);
+    clip.set('tags',[]);
+    return result;
+  };
+  await expect(f.run()).rejects.toThrow('变化');
+  expect(clip.get('tags')).toEqual([]);
+  expect([f.graphAsset,f.template,...f.tree.values()].map(a=>a.json())).toEqual(prior);
+});
+
 test('备份时协作者调整场景动画，不以新配置覆盖其修改',async()=>{
   const f=setup();f.choose('backup');
   const path='components.script.scripts.ctAnimVariants.attributes.targetWait';

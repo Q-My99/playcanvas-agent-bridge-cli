@@ -48,6 +48,7 @@ export const validName = name => /^[A-Za-z0-9]+$/.test(name);
 const clean = value => String(value).trim().replace(/^[“"']+|[”"']+$/g, '').replace(/\.(glb|fbx|gltf)$/i, '').trim();
 const lower = value => clean(value).toLowerCase();
 
+export const isPropSource=name=>/^CTAnimationFix_\d+_[a-f0-9]{12}\.glb$/i.test(name||'');
 export function catalog(all, id) {
   const folder = all.find(x => x.id === id && x.type === 'folder');
   if (!folder) throw Error('请选择当前工程中的 Assets 文件夹');
@@ -58,13 +59,16 @@ export function catalog(all, id) {
   const items = all.filter(x => x.path.includes(id) && !x.path.some(i=>reserved.has(i)));
   const byId = new Map(all.map(x => [x.id,x]));
   const models = items.filter(x => x.type === 'model');
-  const clips = items.filter(x => x.type === 'animation');
+  // Moving a generated copy out of its folder must not make it eligible for
+  // automatic matching, even when its verification tag is obsolete.
+  const propSource=x=>isPropSource(byId.get(Number(x.source))?.name);
+  const clips = items.filter(x => x.type === 'animation'&&!x.propCopy&&!propSource(x));
   // These clips are opt-in alternatives. Never let imports change mapping(clips).
   const propClips=all.filter(x=>{
     if(x.type!=='animation'||!x.propFor?.length||!x.path.includes(id))return false;
     const source=byId.get(Number(x.source));
     return source?.type==='scene' && source.path.includes(id) && x.path.some(i=>copies.has(i)&&source.path.includes(i)) &&
-      /^CTAnimationFix_\d+_[a-f0-9]{12}\.glb$/i.test(source.name);
+      propSource(x);
   });
   for (const x of [...models,...clips]) {
     const source=byId.get(Number(x.source));
@@ -122,7 +126,11 @@ export function check(s) {
   for (const r of resolveRows(s.rows)) {
     if (!/^[\p{L}\p{N}_-]+$/u.test(r.key) || keys.has(r.key)) errors.push(!r.key?'请给新增的动作起名，例如「挥手」':keys.has(r.key)?'动作名重复或已被占用，请换个名称 '+r.key:'动作名请使用中文、字母、数字、下划线或短横线 '+r.key);
     keys.add(r.key);
-    if (!c.clips.some(x => x.id === r.id) && !c.propClips?.some(x=>x.id===r.id && x.propFor.includes(s.modelId))) errors.push((actionName(r.key)||'新动作') + (r.ambiguous ? ' 匹配了多段动画，请选一段' : ' 缺少动画'));
+    if (!c.clips.some(x => x.id === r.id) && !c.propClips?.some(x=>x.id===r.id && x.propFor.includes(s.modelId))) {
+      const reason=c.byId.get(r.id)?.propCopy?' 道具副本验证已失效，请使用原动画重新检测':
+        r.ambiguous?' 匹配了多段动画，请选一段':' 缺少动画';
+      errors.push((actionName(r.key)||'新动作')+reason);
+    }
     else if (r.fallback) warnings.push(actionName(r.key) + ' 借用待机动画');
     else if (r.alias) warnings.push(actionName(r.key) + ' 按别名匹配');
   }

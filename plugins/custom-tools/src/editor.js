@@ -759,14 +759,22 @@ function mount() {
       if (r.key!=='idle' && !r.custom && !r.group) addOption(sel,'借用待机动画','idle');
       for (const a of c.clips) addOption(sel,a.name+'  ·  #'+a.id,a.id,c.path(a));
       sel.value=r.fallback?'idle':String(r.id);
+      // A reimport can invalidate a copy while this draft is open.
+      sel.onfocus=()=>{
+        if([...sel.querySelectorAll('optgroup[data-prop] option')].some(option=>
+          !c.byId.get(Number(option.value))?.propFor?.includes(s.modelId)))refreshCopies(s);
+      };
       function assign(v) {
         if (Number(v) && !c.clips.some(x=>x.id===Number(v)) &&
-            !s.catalog.propClips.some(x=>x.id===Number(v)&&x.propFor.includes(s.modelId)))throw Error('请拖入当前角色目录内的动画');
+            !s.catalog.propClips.some(x=>x.id===Number(v)&&x.propFor.includes(s.modelId))){
+          refreshCopies(s);
+          throw Error(c.byId.get(Number(v))?.propCopy?'道具副本验证已失效，请使用原动画重新检测':'请拖入当前角色目录内的动画');
+        }
         sel.value=String(v);
         Object.assign(r,{id:Number(v)||0,fallback:v==='idle',ambiguous:false,alias:false,fromFile:false,manual:true});
         refresh();
       }
-      sel.onchange=()=>assign(sel.value);
+      sel.onchange=()=>attempt(()=>assign(sel.value));
       const loop=document.createElement('input');
       loop.type='checkbox';loop.checked=r.loop;loop.title='循环播放';
       loop.onchange=()=>{r.loop=loop.checked;refresh();};

@@ -26,6 +26,12 @@ function coreScripts(){
 
 const core=entry(61,'script','tiny-allinone.js',[10],{scripts:coreScripts()});core.data.file={hash:'core'};
 entry(2,'folder','Animation',[1]);entry(3,'model','"猫多哩"',[1,2]);entry(4,'model','idle',[1]);
+db.get(3).data.file={hash:'model3'};
+entry(81,'folder','CTAnimationFix',[1,2]);
+entry(82,'scene','CTAnimationFix_6_123456789abc.glb',[1,2,81]);
+Object.assign(entry(83,'animation','walk',[1,2,81]).data,{
+  source_asset_id:82,file:{hash:'copy83'},tags:['ct-prop-verified-v2-3-model3:copy83']
+});
 ['idle','walk','run','talk','Introduce to the left'].forEach((key,i)=>entry(i+5,'animation',key,[1,2]));
 const globals={
   projectId:91001,
@@ -133,7 +139,7 @@ const editor={api:{globals},call:(key,o,callback)=>{
 const pc={guid:{create:()=>crypto.randomUUID()}},plugin={callbacks:[],onDispose:fn=>plugin.callbacks.push(fn),dispose:()=>plugin.callbacks.forEach(fn=>fn())};
 const face={morph:{targets:['jawOpen','eyeBlinkLeft','eyeBlinkRight'].map(name=>({name}))}};
 const runtimeApp={assets:{get:id=>id===4?{type:'model',resource:{morphInstances:[],meshInstances:[]}}:id===3?
-  {type:'model',resource:{morphInstances:[face],meshInstances:[{node:{name:'head'},morphInstance:face}]}}:
+  {type:'model',file:{hash:'model3'},resource:{morphInstances:[face],meshInstances:[{node:{name:'head'},morphInstance:face}]}}:
   {type:'animation',resource:{duration:1,inputs:[{data:[0,.5,1]}],outputs:[{data:[0,id===8?.8:0,0]}],
     curves:[{paths:[{entityPath:['head'],propertyPath:['weight.0']}],input:0,output:0,interpolation:1}]}}
 }};
@@ -436,6 +442,12 @@ bundle.onload=async()=>{
     const optional=$('propItems').querySelectorAll('input');
     check(optional.length===3 && $('propCopy').disabled && [...optional].every(i=>!i.checked),'道具检查未按默认只读方式展示三项风险');
     const priorRows=[...$('rows').children].map(r=>r.children[1].value).join();
+    const walk=$('rows').children[2].children[1];
+    check(walk.querySelector('optgroup[data-prop] option')?.value==='83','没有找到已核对模型版本的道具副本');
+    db.get(3).data.file.hash='model3-reimported';
+    walk.dispatchEvent(new Event('focus'));
+    check(!walk.querySelector('optgroup[data-prop]'),'主模型换版后仍可选择旧道具副本');
+    db.get(3).data.file.hash='model3';
     optional[0].click();
     check(!$('propCopy').disabled && !$('generate').disabled && !log.length,'勾选道具不应触发写入或阻止生成');
     $('propScan').click();
@@ -665,6 +677,26 @@ bundle.onload=async()=>{
     tune('close').click();
     const modelTemplate=db.get(22).get('data.entities.copy');
     modelTemplate.parent='rootKey';
+    // A legacy prop repair may stay visible in its original slot. It must
+    // never be offered as a fresh binding after a model reimport.
+    const slot=modelTemplate.components.anim.animationAssets['Base:walk'],originalWalk=slot.asset;
+    entry(860,'folder','CTAnimationFix',[1,2]);
+    const staleCopy=entry(861,'animation','CTAnimationFix_6_previous.glb',[1,2,860]);
+    staleCopy.data.file={hash:'fixed'};staleCopy.data.tags=['ct-prop-verified-3-fixed'];
+    slot.asset=861;
+    $('toggle').click();$('tune').click();section('actions');
+    const oldBinding=pane.querySelector('[data-tune-row="walk"] select');
+    check(oldBinding.value==='861'&&oldBinding.selectedOptions[0].disabled&&
+      oldBinding.selectedOptions[0].textContent.includes('重新验证')&&
+      !pane.querySelector('[data-new-clip] option[value="861"],[data-tune-row="run"] option[value="861"]')&&
+      slot.asset===861,'失效的道具副本仍可新绑或丢失原绑定');
+    const addClip=pane.querySelector('[data-new-clip]');
+    check(addClip.querySelector('option[value="83"]'),'微调未提供核验通过的副本');
+    db.get(3).data.file.hash='model3-reimported';
+    addClip.dispatchEvent(new Event('focus'));
+    check(!addClip.querySelector('option[value="83"]'),'微调草稿没有排除模型重导前的旧副本');
+    db.get(3).data.file.hash='model3';
+    tune('close').click();slot.asset=originalWalk;db.delete(861);db.delete(860);
     const previous=structuredClone(modelTemplate.components);
     delete previous.anim.animationAssets['Base:walk'];
     const parent=observer({name:'旧实例',resource_id:'older',parent:'root',template_id:22,template_ent_ids:{older:'rootKey',oldModel:'copy'}});

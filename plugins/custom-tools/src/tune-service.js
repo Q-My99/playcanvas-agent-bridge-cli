@@ -3,7 +3,8 @@ import {NAV,navSuffix,eventDefaults,eventErrors} from './variants.js';
 import {transitionErrors} from './transitions.js';
 import {actionName,captions} from './animation-names.js';
 import {tunedMouth} from './tune-mouth.js';
-import {verifiedModels} from './prop-service.js';
+import {isPropSource} from './core.js';
+import {hasPropTag,verifiedModels} from './prop-service.js';
 import {facingUpgrade} from './script-index.js';
 
 const copy=value=>structuredClone(value);
@@ -73,8 +74,9 @@ function modelLink(t,owner,id){
   return ids[id]===t.modelKey&&ids[entityId(owner)]===t.parentKey &&
     [t.modelKey,t.parentKey].every(key=>Object.values(ids).filter(x=>x===key).length===1);
 }
-function clipStamp(clip){
-  return stable([clip.get('file.hash'),clip.get('path'),clip.get('source_asset_id'),clip.get('data.events'),verifiedModels(clip)]);
+function clipStamp(clip,assets){
+  return stable([clip.get('file.hash'),clip.get('path'),clip.get('source_asset_id'),clip.get('data.events'),
+    hasPropTag(clip),verifiedModels(clip,assets)]);
 }
 export function timingOf(draft){
   return {blend:draft.blend,rows:draft.rows.filter(r=>r.blend!=null).map(r=>r.key),
@@ -195,10 +197,14 @@ export function motionEditor(editor,runtime,api) {
     for(const a of assets.list()){
       if(a.get('type')!=='animation')continue;
       const clipId=Number(a.get('id')),path=a.get('path')||[];
+      if(!bound.has(clipId)&&!path.includes(folder))continue;
       const generated=path.some(k=>/^CTAnimationFix$/i.test(folders.get(k)||''));
-      const verified=!generated||verifiedModels(a).includes(modelId);
-      if(!bound.has(clipId)&&(!path.includes(folder)||!verified))continue;
-      clips.set(clipId,{id:clipId,name:a.get('name'),stamp:clipStamp(a),object:a,verified});
+      const source=Number(a.get('source_asset_id'));
+      const propCopy=generated||hasPropTag(a)||!!source&&isPropSource(assets.get(source)?.get('name'));
+      const clip={id:clipId,name:a.get('name'),stamp:clipStamp(a,assets),object:a,propCopy,
+        get verified(){return !propCopy||generated&&assets.get(clipId)===a&&verifiedModels(a,assets).includes(modelId);}};
+      if(!bound.has(clipId)&&!clip.verified)continue;
+      clips.set(clipId,clip);
     }
     // A scene saved before a new graph state was added can lack its binding.
     // Offer only the exact matching template slot. Never infer from a filename.
@@ -215,7 +221,7 @@ export function motionEditor(editor,runtime,api) {
       for(const r of rows){
         if(r.id===0&&assigned.get(r.key)===0)continue;
         const a=assets.get(r.id),c=clips.get(r.id);
-        if(!a||a!==c?.object||a.get('type')!=='animation'||clipStamp(a)!==c.stamp)changed();
+        if(!a||a!==c?.object||a.get('type')!=='animation'||clipStamp(a,assets)!==c.stamp)changed();
         if(!c.verified && assigned.get(r.key)!==r.id)throw Error('道具修复副本验证已失效 #'+r.id);
       }
     }
@@ -265,10 +271,14 @@ export function motionEditor(editor,runtime,api) {
       (pinned&&(!same(draft.pairs,initial.pairs)||draft.rows.some(r=>r.blend!==old.get(r.key)?.blend)));
     if(graphChanged)add(graph,'data',next);
     const recipients=family.filter(t=>t===target||target.template||sync);
-    const mouths=[];
+    const mouths=[],priorClips=new Map();
+    // The selected instance supplies the edit delta. Only the template's
+    // pre-edit values describe what a sibling was inheriting.
+    const templateAttrs=animator(tpl?.model);
+    const templateSlots=tpl?.model.anim.animationAssets;
     let retained=0;
     for(const t of recipients){
-      const c=t.model,a=animator(c),source=animator(target.model);
+      const c=t.model,a=animator(c);
       const inherited=t!==target&&!t.template;
       const write=(path,value)=>add(t.object,t.path+path,value);
       const get=(r)=>c.anim.animationAssets?.['Base:'+r.key]?.asset;
@@ -277,13 +287,20 @@ export function motionEditor(editor,runtime,api) {
       for(const r of binding){
         const path='anim.animationAssets.Base:'+r.key;
         if(!old.has(r.key)&&get(r)!=null)throw Error('已有同名动画绑定 '+r.key);
-        if(inherited&&get(r)!=null&&Number(get(r))!==old.get(r.key)?.id){retained++;continue;}
+        const prior=Number(get(r)??0);
+        if(inherited&&get(r)!=null&&prior!==Number(templateSlots?.['Base:'+r.key]?.asset??0)){retained++;continue;}
+        // A template-only clip can be outside the selected role's folder.
+        // Pin its revision for undo without offering it in the picker.
+        if(prior&&prior!==r.id&&!priorClips.has(prior)){
+          const clip=assets.get(prior);
+          priorClips.set(prior,{clip,stamp:clip&&clipStamp(clip,assets)});
+        }
         if(c.anim.animationAssets?.['Base:'+r.key]==null)write(path,{asset:r.id});else write(path+'.asset',r.id);
         after.find(x=>x.key===r.key).id=r.id;
       }
       if(a){
         for(const [k,v] of Object.entries(attrs)){
-          if(inherited && overridden(a,source,k)){retained++;continue;}
+          if(inherited && overridden(a,templateAttrs,k)){retained++;continue;}
           write(field+k,v);
         }
         if(timing){
@@ -327,7 +344,7 @@ export function motionEditor(editor,runtime,api) {
     }
     if(retained)scope.push('保留其他实例已有的 '+retained+' 项单独设置。');
     if(mouths.some(m=>m.c.script?.scripts?.ctMouthDriver))scope.push('同步核对并更新所改动作的口型配置。');
-    return {ops,scope,changes,session,draft:copy(draft),mouths,add,provider};
+    return {ops,scope,changes,session,draft:copy(draft),mouths,add,provider,priorClips};
   }
   async function save(review,signal){
     const {ops,session,draft,mouths,add}=review;
@@ -346,14 +363,14 @@ export function motionEditor(editor,runtime,api) {
       if(profile!==undefined)add(t.object,t.path+'script.scripts.ctMouthDriver.attributes.profileV1',profile);
     }
     guard();
-    await applyEdits(g,editor,api,session,ops,draft);
+    await applyEdits(g,editor,api,review);
   }
   return {targets,selected,open,plan,save};
 }
 
 // One undo entry covers the graph, template and linked entities. Never
 // overwrite a concurrent edit on save, rollback or user-initiated undo.
-async function applyEdits(g,editor,api,session,ops,draft){
+async function applyEdits(g,editor,api,{session,ops,draft,priorClips}){
   const {graph,id,family,context}=session;
   function valid(){
     return api.same({context})&&editor.api.globals===g&&editor.call('permissions:write')&&
@@ -365,6 +382,9 @@ async function applyEdits(g,editor,api,session,ops,draft){
     if(!valid()||steps.some(op=>!same(read(op.o,op.path),op[from])))changed();
     session.checkLinks();
     session.checkBindings(reverse?session.initial.rows:draft.rows);
+    if(reverse)for(const [clipId,{clip,stamp}] of priorClips){
+      if(!clip||g.assets.get(clipId)!==clip||clip.get('type')!=='animation'||clipStamp(clip,g.assets)!==stamp)changed();
+    }
     const applied=[],history=new Map();
     function set(op,side){
       const value=op[side];
