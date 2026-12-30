@@ -1,7 +1,7 @@
 import {buildTestScene} from './test-scene.js';
 import {actionName,actionLabel} from './animation-names.js';
 import {writeFace} from './write-face.js';
-import {dependencyView} from './dependency-view.js';
+import {dependencyPanel} from './dependency-panel.js';
 import css from './panel.css' with { type:'text' };
 import { view, icon } from './view.js';
 import { TEMPLATE_DIR, BASE, SHAPES, mapping, resolveRows, defaults, check, graphName, templateName, validName, facePolicy, facingYaw, modelRotation } from './core.js';
@@ -9,6 +9,8 @@ import {workflows,chooseWorkflow,needsReview,canExplain} from './workflow.js';
 import {boundStates,completePairs,transitionErrors} from './transitions.js';
 import {mountAnimInspector} from './anim-inspector.js';
 import {eventView} from './event-view.js';
+import {propView} from './prop-view.js';
+import {mountTune} from './tune-view.js';
 import {eventDefaults,eventErrors,addVariant,variantPlan} from './variants.js';
 import { bridge } from './bridge.js';
 import {summary} from './conflicts.js';
@@ -32,6 +34,7 @@ function mount() {
   host.append(style);
   viewport.append(host);
   const el=Object.fromEntries([...host.querySelectorAll('[data-ui]')].map(x=>[x.dataset.ui,x]));
+  const tuner=mountTune(host,editor,runtimeApp,api,el.panel,viewport);
   const eventFields=eventView(el,addOption,refresh);
   const globalEvents=new AbortController();
   let state=null, busy=false, disposed=false, drag=null, loading, result=null;
@@ -50,7 +53,13 @@ function mount() {
       if(!disposed && state===s)refresh();
     }
   }
-  const deps=dependencyView(el,api,locate,()=>state,runPanelTask,refresh);
+  const deps=dependencyPanel(el,api,viewport,locate,refresh);
+  const propPanel=propView(el,api,()=>state,runPanelTask,locate,s=>{
+    const current=api.scan(s.catalog.folder.id);
+    s.catalog.propClips=current.propClips;
+    for(const clip of current.propClips)s.catalog.byId.set(clip.id,clip);
+    refreshCopies(s);
+  });
   const tabs=[...el.nav.querySelectorAll('[data-tab]')];
   const panes=[...el.form.querySelectorAll('[data-pane]')];
   let page='person',issueTarget=null,flashTimer,marked;
@@ -65,7 +74,6 @@ function mount() {
       tab.tabIndex=active?0:-1;tab.setAttribute('aria-selected',String(active));
     }
     el.form.scrollTop=reset?0:offsets[key]||0;
-    if(key==='dependencies')deps.scan();
   }
   tabs.forEach((tab,index)=>{
     tab.onclick=()=>showPage(tab.dataset.tab);
@@ -81,6 +89,7 @@ function mount() {
   }
   function jump(target){
     if(!target || busy || !el.review.hidden)return;
+    if(target===el.depSummary){checkProject();return;}
     const pane=target.closest('[data-pane]');
     if(!pane)return;
     showPage(pane.dataset.pane);
@@ -104,7 +113,7 @@ function mount() {
     if(s.shapeError)add(el.retry,'重新检测模型表情');
     if(!s.workflow && s.evidence)add(el.flow,'选择口型工作流');
     if(needsReview(s) && !s.artChecked)add(el.artReview,'核对面部表现');
-    for(const error of dependencyErrors)add(el.depSummary,'工程依赖 · '+error);
+    for(const error of dependencyErrors)add(el.depSummary,'工程依赖注入 · '+error);
     if(advanced(s)&&!s.hostReady)add(el.hostReady.closest('label'),'核实小程序宿主兼容性');
     if(s.trackError)add(el.retry,'重新检测动画');
     for (const name of ['pitch','yaw','roll','mouthScale','release']) {
@@ -189,7 +198,7 @@ function mount() {
     normalCheck?.abort();normalCheck=null;
     trackCheck?.abort();trackCheck=null;
     loading=null;
-    deps.reset();state=null; result=null;
+    propPanel.reset();state=null; result=null;
     release(rowDrops); release(staticDrops);
     el.rows.replaceChildren();
     el.body.inert=false;
@@ -223,35 +232,48 @@ function mount() {
     drop(el.model,'model',id=>chooseModel(id,true));
     el.panel.tabIndex=-1;el.panel.focus({preventScroll:true});
   }
-  el.projectCheck.onclick=()=>attempt(()=>{
-    const target=showScene();
-    if(!target)throw Error('请等待场景加载完成');
-    state={auditOnly:true,context:target.key,rows:[]};
-    el.panel.dataset.stage='audit';el.form.hidden=false;
-    el.path.textContent='检查当前工程';el.count.textContent='拖入角色目录后可按角色配置检测。';
-    el.chosen.textContent='使用选中的文件夹';
-    showPage('dependencies',true);place();refresh();
-  });
+  function checkProject(fromBuild=false){
+    if(busy||disposed||tuner.active()||el.testScene.disabled||!el.review.hidden)return;
+    menu(false);dismissBuild();
+    try{deps.open(state,fromBuild?'test':'generate',fromBuild);}
+    catch(error){showBuild('error','暂时无法检测工程依赖',error.message);}
+  }
+  el.projectCheck.onclick=()=>checkProject();
   el.open.hidden=true;
-  el.toggle.onclick=()=>menu(el.open.hidden);
+  el.toggle.onclick=()=>{if(!tuner.active()&&!deps.active())menu(el.open.hidden);};
+  function tune(key){
+    menu(false);
+    if(busy||el.testScene.disabled||!el.review.hidden)return;
+    dismissBuild();tuner.open(key);
+  }
+  el.tune.onclick=()=>tune();
+  el.tuneExisting.onclick=()=>attempt(()=>{
+    const catalog=api.scan(state.catalog.folder.id);
+    const templates=[...catalog.byId.values()].filter(a=>a.type==='template' &&
+      a.path.at(-1)===catalog.templateFolder?.id && a.name.toLowerCase()===state.name.toLowerCase());
+    tune(templates.length===1?'t:'+templates[0].id:'');
+  });
   let noticeTimer;
   function dismissBuild(){
     clearTimeout(noticeTimer);
     el.buildNotice.hidden=true;
+    el.buildFix.hidden=true;
   }
   function scheduleDismiss(){
     clearTimeout(noticeTimer);
     if(el.buildNotice.dataset.state==='ready'&&!el.buildNotice.matches(':hover,:focus-within'))
       noticeTimer=setTimeout(dismissBuild,7000);
   }
-  function showBuild(state,title,text,id){
+  function showBuild(state,title,text,id,issue){
     if(disposed)return;
     el.buildNotice.dataset.state=state;
-    el.buildMark.innerHTML=icon(({busy:'refresh',ready:'check',error:'warning'})[state]);
+    el.buildMark.innerHTML=icon(({busy:'refresh',ready:'check',error:'warning',update:'warning'})[state]);
     el.buildTitle.textContent=title;
     el.buildId.hidden=id==null;
     el.buildId.textContent=id==null?'':'#'+id;
     el.buildMessage.textContent=text;
+    el.buildFix.hidden=!issue;
+    el.buildFix.textContent=issue?.kind==='update'?'查看测试台更新':'前往工程依赖注入';
     el.buildNotice.hidden=false;
     scheduleDismiss();
   }
@@ -260,13 +282,14 @@ function mount() {
   el.buildNotice.onpointerleave=scheduleDismiss;
   el.buildNotice.addEventListener('focusout',scheduleDismiss);
   el.dismissBuild.onclick=dismissBuild;
+  el.buildFix.onclick=()=>checkProject(true);
   el.testScene.onclick=async()=>{
     if(disposed||busy||el.testScene.disabled)return;
-    if(!el.panel.hidden){menu(false);status('请先关闭配置窗口，保留需要的设置后再构建测试场景','warn');return;}
+    if(!el.panel.hidden){menu(false);status('请先关闭配置窗口，保留需要的设置后再构建数字人测试场景','warn');return;}
     menu(false);
     let first=true;
     const message=text=>{
-      if(first||!el.buildNotice.hidden)showBuild('busy','正在构建测试场景',text);
+      if(first||!el.buildNotice.hidden)showBuild('busy','正在构建数字人测试场景',text);
       first=false;
     };
     el.testScene.disabled=el.open.disabled=true;
@@ -275,7 +298,13 @@ function mount() {
       const hint=built.hasRole?(built.name?'已载入 '+built.name+'。':'')+'点击右上角 Launch 开始测试。':
         '将数字人模板拖到 TinyAppRoot 下，再点击 Launch。';
       showBuild('ready','TestScene 已就绪',hint,built.id);
-    } catch(e){showBuild('error','测试场景构建失败',e?.message||'请检查当前场景后重试。');}
+    } catch(e){
+      const issue=e?.labIssue;
+      if(issue?.kind==='update'){
+        showBuild('update','构建前需要更新测试台',
+          '工程里的测试台与插件版本不同。更新测试台后即可重试，无需重新生成数字人。',issue.id,issue);
+      }else showBuild('error','数字人测试场景构建失败',e?.message||'请检查当前场景后重试。',null,issue);
+    }
     finally{el.testScene.disabled=el.open.disabled=false;}
   };
   el.open.onclick=()=>attempt(open);
@@ -287,6 +316,12 @@ function mount() {
   const outside=e=>{ if (!host.contains(e.target)) menu(false); };
   document.addEventListener('pointerdown',outside,{capture:true,signal:globalEvents.signal});
   document.addEventListener('keydown',e=>{
+    if(e.key==='Escape' && deps.active()){
+      e.stopPropagation();deps.close();return;
+    }
+    if(e.key==='Escape' && tuner.active()){
+      e.stopPropagation();tuner.cancel();return;
+    }
     if (e.key==='Escape' && (!el.open.hidden || !el.panel.hidden)) {
       e.stopPropagation(); if (!el.open.hidden) menu(false); else el.cancel.click();
     }
@@ -304,14 +339,18 @@ function mount() {
   resize.observe(viewport);
   const unload=editor.on?.('scene:unload',()=>{
     if (state) state.context='';
+    deps.close(true);
+    if(!el.testScene.disabled)dismissBuild();
+    tuner.close();
     close();
   });
   plugin.onDispose(()=>{
+    tuner.dispose();
     dismissBuild();
     clearMark();navigation?.abort();
     trackCheck?.abort();
     unload?.unbind?.();
-    disposed=true;deps.reset(); loading?.abort();normalCheck?.abort(); globalEvents.abort(); resize.disconnect();
+    disposed=true;deps.dispose();propPanel.reset(); loading?.abort();normalCheck?.abort(); globalEvents.abort(); resize.disconnect();
     release(rowDrops); release(staticDrops); host.remove();
   });
 
@@ -407,7 +446,7 @@ function mount() {
   el.autoExplain.onchange=()=>{state.autoExplain=el.autoExplain.checked;refresh();};
   async function installScript(name) {
     if(busy || !state)return;
-    if(!api.driverStatus(name).auto){showPage('dependencies',true);return;}
+    if(!api.driverStatus(name).auto){checkProject();return;}
     const original=state;
     busy=true;el.body.inert=true;el.generate.disabled=el.close.disabled=el.cancel.disabled=true;
     status('正在创建或解析 '+name+'…');
@@ -435,7 +474,7 @@ function mount() {
     showCatalog();
     chooseModel(c.models.some(x=>x.id===state.modelId)?state.modelId:0,state.confirmed);
   });
-  el.status.onclick=()=>!state?.auditOnly && jump(result?el.report:issueTarget||el.report);
+  el.status.onclick=()=>jump(result?el.report:issueTarget||el.report);
   el.result.onclick=()=>{ if (result) locate(result.id); };
   function addOption(select,text,value,title) {
     const option=new Option(text,String(value));
@@ -458,7 +497,7 @@ function mount() {
     const target=showScene();
     if(!target)throw Error('当前场景尚未加载，请稍后再选目录');
     const c=api.scan(id);
-    deps.reset();result=null;
+    result=null;
     state={context:target.key,catalog:c,role:c.role,name:templateName(c.role),edited:false,choices:{},
       workflow:'',mouthDriveMode:'passthrough',blink:false,realtime:true,keepSound:false,hz:20,mouthScale:1,release:0.12,compensate:true,spectrum:false,hostReady:false,
       variantMode:'auto',variantOrder:'sequence',eventOptions:{...eventDefaults},blend:0,pairs:[],navTargets:{},
@@ -555,6 +594,7 @@ function mount() {
     normalCheck?.abort();normalCheck=null;
     s.normals=null;s.normalError='';s.fixNormals=false;s.normalCopy=null;el.normalMessage.hidden=true;
     s.modelId=id; s.shapes=null; s.shapeError='';
+    propPanel.reset();refreshCopies(s);
     el.model.value=String(id);
     el.confirm.checked=s.confirmed=!!id && confirmed;
     el.confirm.disabled=el.locate.disabled=el.retry.disabled=!id;
@@ -651,8 +691,8 @@ function mount() {
     el.navRules.hidden=!enabled;
     eventFields.update(s);
     el.installVariants.hidden=report.rows.ctAnimVariants.ready;
-    el.installVariants.textContent=report.rows.ctAnimVariants.auto?'提前安装':'核对工程依赖';
-    el.installVariants.title='在 Scripts 目录创建或解析 ctAnimVariants.js，保留已有源码';
+    el.installVariants.textContent=report.rows.ctAnimVariants.auto?'提前安装':'核对工程依赖注入';
+    el.installVariants.title='在 Scripts/Tools 下创建脚本或解析已有 ctAnimVariants.js，保留已有源码';
     el.variantHint.textContent=(names.join('、')||'每个动作一段动画')+' · '+(enabled?'可自选播放时机':'沿用原动作')+
       (el.installVariants.hidden?'':report.rows.ctAnimVariants.auto?' · 生成时自动添加动作脚本':' · 需处理 ctAnimVariants');
     el.variantHint.title=enabled?'展开下方设置，选择每个环节要播放的动作':'选「手动设置」即可更换导航、点播和互动动作';
@@ -671,6 +711,25 @@ function mount() {
     refresh();
   };
 
+  function refreshCopies(s){
+    const copies=s.catalog.propClips.filter(x=>x.propFor.includes(s.modelId));
+    for(const [i,r] of s.rows.entries()){
+      const sel=el.rows.children[i]?.children[1];
+      if(!sel)continue;
+      sel.querySelector('optgroup[data-prop]')?.remove();
+      if(copies.length){
+        const group=document.createElement('optgroup');
+        group.label='道具修复副本 · 手动选用';group.dataset.prop='true';
+        for(const item of copies){
+          const original=Number((s.catalog.byId.get(Number(item.source))?.name||item.name).split('_')[1]);
+          const name=s.catalog.byId.get(original)?.name||'动画';
+          group.append(new Option(name+' · 修复副本 #'+item.id,String(item.id)));
+        }
+        sel.append(group);
+      }
+      sel.value=r.fallback?'idle':String(r.id);
+    }
+  }
   function renderRows() {
     release(rowDrops);
     el.rows.replaceChildren();
@@ -701,7 +760,8 @@ function mount() {
       for (const a of c.clips) addOption(sel,a.name+'  ·  #'+a.id,a.id,c.path(a));
       sel.value=r.fallback?'idle':String(r.id);
       function assign(v) {
-        if (Number(v) && !c.clips.some(x=>x.id===Number(v))) throw Error('请拖入当前角色目录内的动画');
+        if (Number(v) && !c.clips.some(x=>x.id===Number(v)) &&
+            !s.catalog.propClips.some(x=>x.id===Number(v)&&x.propFor.includes(s.modelId)))throw Error('请拖入当前角色目录内的动画');
         sel.value=String(v);
         Object.assign(r,{id:Number(v)||0,fallback:v==='idle',ambiguous:false,alias:false,fromFile:false,manual:true});
         refresh();
@@ -747,6 +807,7 @@ function mount() {
       el.rows.append(div);
       drop(sel,'animation',assign,rowDrops);
     }
+    refreshCopies(s);
   }
   function choose(route) {
     const s=state;
@@ -889,13 +950,9 @@ function mount() {
   function refresh() {
     const s=state;
     if (!s || disposed || busy) return;
-    if(s.auditOnly){
-      el.generate.disabled=true;
-      status(api.same(s)?'检查当前工程 · 选择角色目录后可继续配置':'场景已更换，请重新打开');
-      return;
-    }
     const c=s.catalog,report=api.dependencies.inventory();
     analyze(s);flowView(s);motionSummary(s,report);showNormals(s);showFirstFrame(s);
+    propPanel.update(s);
     const art=s.workflow==='art',voice=s.workflow==='voice';
     const modern=advanced(s),driver=report.rows.ctMouthDriver;
     const features=facePolicy(s);
@@ -908,7 +965,7 @@ function mount() {
     el.blinkHint.textContent=features.eyes?'标准版依赖 Tween，首次延迟 4 秒，眨眼时长 0.1 秒，间隔 4 秒。已有手 K 眨眼时可关闭。':'标准眨眼需要首个 Morph 实例同时包含左右眼通道。';
     el.installBlink.hidden=!features.blink||report.rows.blinkEyes.ready;
     el.installBlink.textContent=report.rows.blinkEyes.auto?'提前安装眨眼脚本':'核对眨眼脚本';
-    el.installBlink.title='在 Scripts 目录创建或解析 BlinkEyes.js，保留已有源码';
+    el.installBlink.title='在 Scripts/Tools 下创建脚本或解析已有 BlinkEyes.js，保留已有源码';
     el.soundOption.hidden=!features.standard;
     el.realtime.disabled=!features.lip;
     el.realtime.checked=features.realtime;
@@ -925,7 +982,7 @@ function mount() {
     el.legacyRepair.hidden=!voice||modern;
     el.install.hidden=!modern||driver.ready;
     el.install.textContent=driver.auto?'提前安装口型脚本':'核对口型脚本';
-    el.install.title='单独创建并解析 Scripts/ctMouthDriver.js，已存在的源码不会被覆盖';
+    el.install.title='单独创建并解析 Scripts/Tools/ctMouthDriver.js，已存在的源码不会被覆盖';
     el.driverInfo.hidden=!modern;
     el.driverInfo.textContent=driver.ready?'✓ ctMouthDriver #'+driver.id:driver.auto?'生成时自动补齐 ctMouthDriver':driver.message;
     el.driverInfo.className='grow '+(driver.ready?'ok':'warn');
@@ -987,12 +1044,13 @@ function mount() {
       el.rows.children[i].children[3].append(reading);
     });
     renderConflicts(s,conflicts);
-    el.generate.textContent=conflicts.length?'核对并生成':'生成数字人';
+    const blocked=s.removalIssue?.choices===s.choices && conflicts.some(a=>s.choices[a.id]?.action==='remove');
+    el.generate.textContent=blocked?'重新核对引用':conflicts.length?'核对并生成':'生成数字人';
     const dependencyErrors=features.order.map(n=>report.rows[n]).filter(r=>!r.ready&&!r.auto).map(r=>r.message);
     const pending=features.order.filter(n=>report.rows[n].auto);
     if(pending.length)warnings.push('生成时自动安装或解析 '+pending.join('、'));
     for(const r of Object.values(report.rows))if(r.code==='duplicate'&&!features.order.includes(r.name))
-      warnings.push(r.message+'（本次未使用，可在工程依赖中核对）');
+      warnings.push(r.message+'（本次未使用，可在工程依赖注入中核对）');
     errors.unshift(...api.environment(s,report));
     if(art && s.sourceId && conflicts.some(a=>a.type==='template'&&a.id!==s.sourceId &&
       ['overwrite','backup','remove'].includes(s.choices[a.id]?.action)))errors.unshift('使用其他面部表现来源时请填写新的模板名');
@@ -1010,11 +1068,16 @@ function mount() {
     el.report.className='report '+(errors.length||warnings.length?'':'ok');
     el.generate.disabled=!!errors.length || !!loading || !!trackCheck;
     const hint=markIssues(s,errors,conflicts,dependencyErrors);
-    const optional=Object.values(report.rows).filter(r=>r.code==='duplicate'&&!features.order.includes(r.name));
-    if(optional.length){
-      const tab=tabs.find(t=>t.dataset.tab==='dependencies'),badge=tab.querySelector('.ct-count');
-      badge.hidden=false;badge.textContent=dependencyErrors.length+optional.length;
-      tab.title=optional.map(r=>r.message).join(' · ');
+    if(blocked && !el.generate.disabled){
+      issueTarget=el.conflicts.querySelector('.ct-removal-note')||el.conflicts;
+      if(!warnings.length)el.report.textContent='';
+      const notice=document.createElement('div');
+      notice.textContent='尚未写入。请调整同名资源的处理方式，或处理引用后重新核对。';
+      el.report.prepend(notice);
+      el.report.className='report warn';
+      el.checkCount.textContent='删除受阻';
+      status('查看删除受阻原因  ›','bad');
+      return;
     }
     status(loading?'正在检查模型…':trackCheck?'正在检查动画…':errors.length?
       hint+'  ›':warnings.length?'检查通过，'+warnings.length+' 条提示  ›':'检查通过  ›',loading||trackCheck?'':errors.length?'warn':'ok');
@@ -1024,6 +1087,18 @@ function mount() {
     const {plan}=check(state);
     if (plan.length && el.review.hidden) {
       const removal=plan.some(p=>p.action==='remove');
+      if(removal){
+        const s=state,choices=s.choices;
+        const scan=await runPanelTask(s,task=>api.reviewRemoval(task,plan),'正在核对其他场景引用…');
+        if(!scan||disposed||s!==state||s.choices!==choices)return;
+        s.removalIssue=scan.tone==='bad'?{choices,message:scan.text}:null;
+        refresh();
+        if(s.removalIssue){
+          jump(el.conflicts.querySelector('.ct-removal-note')||el.conflicts);
+          return;
+        }
+        if(el.generate.disabled)return;
+      }
       const t=plan.find(p=>p.asset.type==='template' && p.action!=='rename');
       const n=t?api.instances(t.asset.id):0;
       el.reviewText.textContent=[el.scene.textContent,el.output.textContent,
@@ -1042,6 +1117,7 @@ function mount() {
     }
     const reviewed=!el.review.hidden;
     resetReview();
+    let blockedBeforeWrite=false;
     busy=true; el.body.inert=true;el.status.disabled=true;
     showPage('output',true);
     el.generate.disabled=el.cancel.disabled=el.close.disabled=true;
@@ -1079,8 +1155,22 @@ function mount() {
       const failure=e.message;
       if (state && api.same(state)) {
         try { state.catalog=api.scan(state.catalog.folder.id); } catch { /* Folder removed. */ }
+        // Keep only choices the user reviewed against the same resource revision.
+        const conflicts=check(state).conflicts;
+        const prior=state.choices;
         state.choices={};
-        renderConflicts(state,check(state).conflicts);
+        for(const a of conflicts){
+          try{
+            const choice=prior[a.id];
+            if(choice && choice.stamp===api.stamp(a.id))state.choices[a.id]=choice;
+          }catch{ /* No longer available. Require an explicit choice on refresh. */ }
+        }
+        if(e.removalBlocked && conflicts.some(a=>state.choices[a.id]?.action==='remove')){
+          state.removalIssue={choices:state.choices,message:failure};
+          blockedBeforeWrite=true;
+        }
+        renderConflicts(state,conflicts);
+        if(conflicts.length)el.generate.textContent='核对并生成';
       }
       el.checkCount.textContent='';status(failure,'bad'); issueTarget=el.report;el.report.textContent=failure;el.report.className='report bad';
     } finally {
@@ -1089,6 +1179,10 @@ function mount() {
       el.cancel.disabled=el.close.disabled=false;
       if (!disposed) {
         el.status.disabled=false;el.form.scrollTop=el.form.scrollHeight;
+        if(blockedBeforeWrite){
+          refresh();
+          jump(el.conflicts.querySelector('.ct-removal-note')||el.conflicts);
+        }
         if(result)for(const badge of el.nav.querySelectorAll('.ct-count')) badge.hidden=true;
       }
     }

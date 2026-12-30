@@ -17,7 +17,7 @@
     <div class="head"><div class="row"><h2>测试控制</h2><span class="push tag" id="fps">-- FPS</span></div>
       <select id="actor" aria-label="选择数字人"></select>
     </div>
-    <nav><button data-tab="nav" class="active">导航</button><button data-tab="anim">动画</button><button data-tab="mix">过渡</button><button data-tab="say">讲解</button><button data-tab="morph">面部</button></nav>
+    <nav><button data-tab="nav" class="active">导航</button><button data-tab="actions">自选</button><button data-tab="anim">动画</button><button data-tab="mix">过渡</button><button data-tab="say">讲解</button><button data-tab="morph">面部</button></nav>
     <main>
       <section data-page="nav">
         <h3>模拟导航</h3>
@@ -30,6 +30,31 @@
         <div id="steps" class="grid"></div>
         <label class="line"><input id="motion" type="checkbox" checked> 跟随移动 <small>按助手速度模拟走跑</small></label>
         <p>触发真实导航事件及配套助手指令。路线为本地模拟，角色停下时转向镜头。</p>
+      </section>
+      <section data-page="actions" hidden>
+        <div id="actionResult" class="card" role="status">
+          <div class="row"><b id="actionLabel">动作验证</b><span class="push tag" id="actionStatus">等待触发</span></div>
+          <div class="row"><span>预期</span><strong id="actionExpected">—</strong><span>实测</span><strong id="actionActual">—</strong></div>
+          <small id="actionDetail">读取当前角色的 Base 层状态</small>
+        </div>
+        <p>默认使用角色配置。改选仅供本次预览，停止测试后还原，不写回工程。</p>
+        <div id="actionOptions">
+          <label class="line" id="actionFaceRow"><input id="actionFaceCamera" type="checkbox" aria-describedby="actionFaceHint"> 接管动作时面向相机 <small id="actionFaceState"></small></label>
+          <p id="actionFaceHint"></p>
+          <h3>导航动作</h3>
+          <div id="actionRoutes"></div>
+          <h3>动作点播</h3>
+          <label>来源<select id="pointSource"><option value="controller">导览助手</option><option value="entity">单独点播本角色</option><option value="app">全场统一点播</option></select></label>
+          <label>点播动作<select id="pointAction"></select></label>
+          <label id="pointMapRow">讲解时播放<select id="pointMap"></select></label>
+          <button class="wide" id="pointFire">发送点播指令</button>
+          <h3>互动动作</h3>
+          <label>互动时播放<select id="eventAction"></select></label>
+          <label>通知范围<select id="eventScope"><option value="entity">只通知本角色</option><option value="app">通知全场</option></select></label>
+          <p id="eventInfo"></p>
+          <button class="wide" id="eventFire">触发互动</button>
+        </div>
+        <p id="actionHint"></p>
       </section>
       <section data-page="anim" hidden>
         <h3>动作库 <small id="total"></small></h3>

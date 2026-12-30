@@ -1,0 +1,50 @@
+.custom-tools-host .panel.ct-tune{height:min(686px,calc(100% - 18px));width:min(862px,calc(100% - 20px))}
+.custom-tools-host .ct-tune .ct-tune-body{display:flex;flex-direction:column;flex:1;min-height:0}
+.custom-tools-host .ct-tune .ct-content{padding:14px 20px;min-width:0}
+.custom-tools-host .ct-tune [data-tune=matrix]{height:100%}
+.custom-tools-host .ct-tune .ct-tune-picker,.custom-tools-host .ct-tune .ct-tune-summary,.custom-tools-host .ct-tune .ct-tune-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:12px 20px 0}
+.custom-tools-host .ct-tune .ct-tune-picker select{flex:1 1 210px}
+.custom-tools-host .ct-tune .ct-tune-summary{justify-content:space-between;font-size:12px;min-height:30px;padding-top:6px}
+.custom-tools-host .ct-tune .ct-tune-summary label{display:flex;align-items:center;gap:7px;color:var(--strong)}
+.custom-tools-host .ct-tune .ct-tune-tabs{gap:4px;border-bottom:1px solid var(--separator);padding-top:6px}
+.custom-tools-host .ct-tune .ct-tune-tabs button{border:0;border-radius:0;border-bottom:2px solid transparent;background:none;box-shadow:none;font-weight:600;height:37px;padding-inline:13px;color:var(--gray)}
+.custom-tools-host .ct-tune .ct-tune-tabs button[aria-pressed=true]{color:var(--blue);border-bottom-color:var(--tint)}
+.custom-tools-host .ct-tune .ct-tune-actions{background:var(--group);border-radius:12px;border:1px solid var(--separator)}
+.custom-tools-host .ct-tune .ct-tune-missing{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;overflow-wrap:anywhere}
+.custom-tools-host .ct-tune .ct-tune-row select[aria-invalid=true]{border-color:var(--warn)}
+.custom-tools-host .ct-tune .ct-tune-row{display:grid;grid-template-columns:minmax(86px,1fr) minmax(148px,2.25fr) 46px 80px 91px;align-items:center;gap:9px;padding:6px 13px;min-width:0}
+.custom-tools-host .ct-tune .ct-tune-row+.ct-tune-row{border-top:1px solid var(--separator)}
+.custom-tools-host .ct-tune .ct-tune-row:hover{background:#ffffff04}
+.custom-tools-host .ct-tune .ct-tune-row>:nth-child(3){justify-self:center}
+.custom-tools-host .ct-tune .ct-tune-row :is(input:not([type=checkbox]),select){width:100%;font-size:12px}
+.custom-tools-host .ct-tune .ct-tune-row :is(div,small){overflow-wrap:anywhere;min-width:0}
+.custom-tools-host .ct-tune .ct-tune-row small{color:var(--gray);display:block;font-size:11px}
+.custom-tools-host .ct-tune .ct-tune-row button{height:22px}
+.custom-tools-host .ct-tune .ct-tune-add{display:grid;grid-template-columns:minmax(84px,1fr) minmax(128px,2fr) auto;gap:8px;margin-top:12px;align-items:center}
+.custom-tools-host .ct-tune .ct-tune-empty{padding:18px 16px;background:var(--group);border-radius:10px;color:var(--strong)}
+.custom-tools-host .ct-tune .ct-switch input[type=checkbox]{padding:0}
+.custom-tools-host .ct-tune .ct-variant-box label.ct-switch input[type=checkbox]{width:34px}
+.custom-tools-host .ct-tune .review .report{margin-top:15px}
+.custom-tools-host .ct-tune [data-tune=scope]{color:var(--blue)}
+.custom-tools-host .ct-tune [data-tune=changes]:empty{display:none}
+.custom-tools-host .panel.ct-tune footer .progress{display:block;text-align:left;white-space:normal;overflow-wrap:anywhere;line-height:1.5;max-height:74px;overflow:auto;cursor:auto}
+.custom-tools-host .panel.ct-tune footer .progress:before{display:none}
+.custom-tools-host .panel .ct-motion-tools{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:4px}
+.custom-tools-host .panel .ct-heading:has(.ct-motion-tools){flex-wrap:wrap}
+@container ct-page (max-width:560px){
+  .custom-tools-host .ct-tune .ct-tune-row{grid-template-columns:minmax(80px,1fr) 44px 62px 76px;padding:7px 8px;gap:6px}
+  .custom-tools-host .ct-tune .ct-tune-row>:nth-child(2){grid-column:1/-1;grid-row:2}
+  .custom-tools-host .ct-tune .ct-tune-row.muted>:nth-child(2){display:none}
+  .custom-tools-host .ct-tune .ct-tune-add{grid-template-columns:minmax(0,1fr) auto}
+  .custom-tools-host .ct-tune .ct-tune-add select{grid-row:2;grid-column:1/-1}
+}
+@container ct-window (max-width:530px){
+  .custom-tools-host .ct-tune .ct-tune-picker,.custom-tools-host .ct-tune .ct-tune-tabs,.custom-tools-host .ct-tune .ct-tune-summary,.custom-tools-host .ct-tune .ct-content{padding-inline:11px}
+  .custom-tools-host .ct-tune .ct-tune-picker select{flex-basis:100%}
+  .custom-tools-host .ct-tune .ct-tune-tabs button{flex:1;padding-inline:3px}
+  .custom-tools-host .panel.ct-tune footer .progress{flex-basis:100%}
+}
+@container ct-window (max-height:480px){
+  .custom-tools-host .ct-tune .ct-tune-body{overflow:auto}
+  .custom-tools-host .ct-tune .ct-content{flex:none;min-height:200px}
+}

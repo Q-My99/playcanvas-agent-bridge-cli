@@ -28,7 +28,7 @@ const folderArt=`<svg class="ct-folder" viewBox="0 0 108 88" aria-hidden="true">
   <path fill="url(#ct-front)" stroke="#a7dbff" stroke-width=".8" d="M6 35Q5 28 13 28H95Q103 28 102 35L99 69Q98 78 89 78H19Q10 78 9 69Z"/>
   <g fill="#fff" opacity=".9"><circle cx="54" cy="46" r="7"/><path d="M40 64c0-12 28-12 28 0 0 3-28 3-28 0Z"/></g>
 </svg>`;
-const pages=[['person','cube','角色与模型','角色'],['voice','sound','口型与语音','口型'],['motion','film','动画设置','动画'],['dependencies','sliders','工程依赖','依赖'],['output','output','生成设置','输出']];
+const pages=[['person','cube','角色与模型','角色'],['voice','sound','口型与语音','口型'],['motion','film','动画设置','动画'],['output','output','生成设置','输出']];
 const tabs=pages.map(([key,glyph,label,compact])=>`<button type="button" data-tab="${key}" role="tab" id="ct-tab-${key}" aria-controls="ct-pane-${key}" aria-label="${label}">
   <span class="ct-tile">${icon(glyph)}</span><span class="ct-wide">${label}</span><span class="ct-narrow">${compact}</span>
   <span class="ct-count" hidden></span></button>`).join('');
@@ -38,8 +38,10 @@ export const view = `
 <div class="entry">
   <button data-ui="toggle" aria-expanded="false">Custom ▾</button>
   <div class="ct-menu" data-ui="menu" hidden>
+    <button class="menu" data-ui="projectCheck">工程依赖注入</button>
     <button class="menu" data-ui="open">标品数字人自动化配置</button>
-    <button class="menu" data-ui="testScene" title="打开 TestScene，带入选中的数字人；未选择时可稍后拖入 Template">构建测试场景</button>
+    <button class="menu" data-ui="tune">数字人动画微调</button>
+    <button class="menu" data-ui="testScene" title="打开 TestScene，带入选中的数字人；未选择时可稍后拖入 Template">构建数字人测试场景</button>
   </div>
 </div>
 <div class="ct-build-notice" data-ui="buildNotice" hidden>
@@ -47,9 +49,50 @@ export const view = `
   <div class="ct-build-copy" role="status" aria-atomic="true">
     <div class="ct-build-heading"><strong data-ui="buildTitle"></strong><span data-ui="buildId" hidden></span></div>
     <div data-ui="buildMessage"></div>
+    <button type="button" data-ui="buildFix" hidden>前往工程依赖注入</button>
   </div>
   <button type="button" data-ui="dismissBuild" aria-label="关闭提示" title="关闭提示">${icon('close')}</button>
 </div>
+<section class="panel ct-inject" role="dialog" aria-label="工程依赖注入" hidden data-ui="depPanel">
+  <header data-ui="depHandle">
+    <span class="ct-logo">${icon('sliders')}</span>
+    <div class="grow"><h1>工程依赖注入</h1><div class="ct-context ell" data-ui="depContext"></div></div>
+    <button class="ct-link" data-ui="depRescan">${icon('refresh')}重新检测</button>
+    <button class="ct-close" data-ui="depClose" title="关闭 (Esc)" aria-label="关闭工程依赖注入">${icon('close')}</button>
+  </header>
+  <div class="ct-inject-body" data-ui="depBody">
+    <div class="ct-dep-all">
+      <div class="grow"><b>全部工具</b><div class="muted" data-ui="depAllInfo" role="status"></div></div>
+      <button data-ui="depAll" class="primary" disabled>一键注入全部更新</button>
+    </div>
+    <div class="ct-dep-tools" data-ui="depTools" role="group" aria-label="按工具选择依赖">
+      <button data-dep-tool="generate" aria-pressed="true"><span class="ct-tile">${icon('cube')}</span><span>标品数字人自动化配置</span><span class="ct-count" hidden></span></button>
+      <button data-dep-tool="tune" aria-pressed="false"><span class="ct-tile">${icon('film')}</span><span>数字人动画微调</span><span class="ct-count" hidden></span></button>
+      <button data-dep-tool="test" aria-pressed="false"><span class="ct-tile">${icon('scene')}</span><span>构建数字人测试场景</span><span class="ct-count" hidden></span></button>
+    </div>
+    <div class="ct-content" data-ui="depContent">
+        <details class="ct-dep-manual" data-ui="depManual" hidden></details>
+        <div class="ct-dep-intro" data-ui="depIntro"></div>
+        <div data-ui="depRetry" class="ct-dep-retry" hidden>
+          <span>测试台已就绪，可以重新构建。</span><button class="ct-soft" data-ui="retryTest">重新构建数字人测试场景</button>
+        </div>
+        <div data-ui="depUpdates" class="ct-dep-updates" aria-live="polite" hidden></div>
+        <div data-ui="depReview" class="ct-dep-review" hidden></div>
+        <div class="ct-group ct-dep-box">
+          <b data-ui="depSummary"></b>
+          <div data-ui="depOrganize" class="ct-dep-organize" hidden></div>
+          <div class="ct-dep-line">
+            <button data-ui="depRepair" class="ct-soft">一键补齐所需脚本</button>
+            <button data-ui="depRuntime" title="支持团队 Tiny Runtime、插件配套的 ctAnimVariants.js 和完整 ctHumanTest.js">导入或升级脚本…</button>
+            <input type="file" hidden data-ui="depFile" accept=".js">
+          </div>
+          <div data-ui="depNote" role="status"></div>
+        </div>
+        <div data-ui="depList" class="ct-dep-list"></div>
+        <p class="muted">分区内只补齐当前工具需要的脚本。共用脚本按注册名复用。工具脚本归入 Scripts/Tools，TXT 备份归入 Scripts/Tools/Backups。</p>
+    </div>
+  </div>
+</section>
 <section class="panel" role="dialog" aria-label="标品数字人自动化配置" hidden data-ui="panel" data-stage="empty">
   <header data-ui="handle">
     <span class="ct-logo">${icon('profile')}</span>
@@ -63,7 +106,6 @@ export const view = `
         ${folderArt}
         <div class="ct-location"><strong class="ell" data-ui="path"></strong>
         <div class="muted" data-ui="count"></div></div>
-        <button data-ui="projectCheck" class="ct-link">先检查工程依赖</button>
         <button data-ui="chosen" title="在 Assets 中选中一个文件夹后点击"></button>
       </div>
     </aside>
@@ -176,23 +218,26 @@ export const view = `
         <details data-ui="advanced"><summary>${icon('sliders')}高级口型参数</summary><div class="ct-group ct-number-set" data-ui="params"></div></details>
         <details><summary>${icon('graph')}组件和脚本顺序</summary><div class="report" data-ui="standardPreview"></div><p class="muted" data-ui="audioHint"></p></details>
       </section>
-      ${pane('motion','动画设置','<button class="ct-link" data-ui="rescan" title="重新读取角色目录，会重置当前动作选择、导航设置和单独设置的过渡。">'+icon('refresh')+'重新识别</button>')}
+      ${pane('motion','动画设置','<div class="ct-motion-tools"><button class="ct-soft" data-ui="tuneExisting" title="读取已有模板和状态机。保留当前生成草稿。">微调已有角色</button><button class="ct-link" data-ui="rescan" title="重新读取角色目录，会重置当前动作选择、导航设置和单独设置的过渡。">'+icon('refresh')+'重新识别</button></div>')}
+        <div class="ct-motion" data-ui="motionTable">
+          <div class="row head"><span>动作名称</span><span>播放的动画</span><span>循环</span><span>识别结果</span><span>口型方式</span><span>定位</span></div>
+          <div data-ui="rows"></div>
+        </div>
+        <div class="ct-between"><button data-ui="add" class="ct-soft">${icon('plus')}添加新动作</button><span class="muted ell" data-ui="unused"></span></div>
+        <details class="ct-import-help">
+          <summary>怎么添加新动画？</summary>
+          <p class="muted">先把动画文件导入当前角色的 Assets 文件夹。展开 FBX 后，将里面的动画拖到「播放的动画」一栏，也可以直接从下拉列表选择。</p>
+          <p class="muted"><b>再加一段待机</b>　点待机行右侧的「＋」，选择另一段动画。文件命名为 待机、待机_1、待机_2 或 idle、idle_1、idle_2 时，工具可自动分组。</p>
+          <p class="muted"><b>添加挥手动作</b>　点「添加新动作」，填入「挥手」并选好动画。若要点击后挥手，请在「互动动作」中填写项目已有的互动名称并选择「挥手」。</p>
+          <p class="muted">导入后列表里还没有新文件时，点「重新识别」。这会重置当前的动画选择、导航动作和单独设置的过渡，建议先导入全部文件。</p>
+        </details>
         <div class="ct-group ct-variant-box">
           <div class="ct-variant-options">
             <label>自定义动作播放<select data-ui="variantMode" title="自动模式在同一动作有多段动画时启用。只有一段也想更换动作时，选择手动设置。"><option value="auto">自动识别多段动画</option><option value="on">手动设置</option><option value="off">沿用原动作</option></select></label>
             <label>多段动画怎么播<select data-ui="variantOrder" title="每次触发播放一段。可以按顺序播放，也可以随机选择，避免连续播放同一段。"><option value="sequence">顺序轮换</option><option value="random">随机轮换</option></select></label>
-            <label>默认过渡（秒）<input data-ui="blend" title="状态切换时的混合秒数。0 直接切换，蓝色的自动过渡同步更新。" type="number" min="0" step="any" value="0"></label>
           </div>
           <div class="ct-variant-status"><span data-ui="variantHint" class="muted grow"></span><button class="ct-soft" data-ui="installVariants" hidden>提前安装</button></div>
-          <details><summary>设置两个动作之间的过渡</summary>
-            <div class="ct-variant-status"><b>从哪个动作切到哪个动作</b><button data-ui="allPairs" class="ct-soft">一键生成全部过渡</button></div>
-            <p class="muted">为每对动作设置来回切换的时间，跳过借用待机动画的动作。蓝色时间随默认值变化，手动填写的时间会保留。</p>
-            <div data-ui="pairs"></div>
-            <div class="ct-variant-status"><button data-ui="addPair" class="ct-link">＋ 添加过渡</button>
-              <span class="muted grow" data-ui="pairCount"></span><button data-ui="clearAuto" class="ct-link" hidden>清除自动项</button></div>
-            <p class="muted">切入下列动作时的过渡秒数。留空继承默认值，0 为直接切换。</p>
-            <div data-ui="blendRows" class="ct-blends"></div>
-          </details>
+          <div data-ui="facingFields" class="ct-events"></div>
           <details data-ui="navRules" hidden>
             <summary>什么时候播放哪个动作</summary>
             <p class="muted">按导览进度更换动作，选「导航动作」。需要单独点播，选「动作点播」。点击或靠近后播放动作，选「互动动作」。</p>
@@ -211,33 +256,32 @@ export const view = `
             </section>
           </details>
         </div>
-        <details class="ct-import-help">
-          <summary>怎么添加新动画？</summary>
-          <p class="muted">先把动画文件导入当前角色的 Assets 文件夹。展开 FBX 后，将里面的动画拖到「播放的动画」一栏，也可以直接从下拉列表选择。</p>
-          <p class="muted"><b>再加一段待机</b>　点待机行右侧的「＋」，选择另一段动画。文件命名为 待机、待机_1、待机_2 或 idle、idle_1、idle_2 时，工具可自动分组。</p>
-          <p class="muted"><b>添加挥手动作</b>　点「添加新动作」，填入「挥手」并选好动画。若要点击后挥手，请在「互动动作」中填写项目已有的互动名称并选择「挥手」。</p>
-          <p class="muted">导入后列表里还没有新文件时，点「重新识别」。这会重置当前的动画选择、导航动作和单独设置的过渡，建议先导入全部文件。</p>
-        </details>
-        <div class="ct-motion" data-ui="motionTable">
-          <div class="row head"><span>动作名称</span><span>播放的动画</span><span>循环</span><span>识别结果</span><span>口型方式</span><span>定位</span></div>
-          <div data-ui="rows"></div>
-        </div>
-        <div class="ct-between"><button data-ui="add" class="ct-soft">${icon('plus')}添加新动作</button><span class="muted ell" data-ui="unused"></span></div>
-        <p class="muted">同一动作有多段动画时，点该行的「＋」。新增挥手等独立动作，点「添加新动作」，填写动作名，再从 Assets 拖入动画。</p>
-      </section>
-      ${pane('dependencies','工程依赖','<button class="ct-link" data-ui="depRescan">'+icon('refresh')+'重新检测</button>')}
-        <div class="ct-group ct-dep-box">
-          <b data-ui="depSummary"></b>
-          <div class="ct-dep-line">
-            <button data-ui="depRepair" class="ct-soft">一键补齐所需脚本</button>
-            <button data-ui="depRuntime">导入团队运行库…</button>
-            <input type="file" hidden data-ui="depFile" accept=".js">
+        <div class="ct-group ct-props">
+          <div class="ct-between"><b>动画轨道检查 · 道具残留</b>
+            <button class="ct-link" data-ui="propScan" disabled>${icon('refresh')}重新检测</button></div>
+          <div class="muted" role="status" data-ui="propSummary"></div>
+          <div class="muted">自动检测目录内动画，未绑定片段仅用作显隐参考。修复可选，不影响生成数字人。</div>
+          <div data-ui="propItems" hidden></div>
+          <div class="ct-between" data-ui="propTools" hidden>
+            <span class="muted" data-ui="propTip"></span><button class="ct-soft" data-ui="propCopy" disabled>生成修复副本</button>
           </div>
-          <div data-ui="depNote" role="status"></div>
+          <div class="ct-stack" role="status" data-ui="propResult" hidden></div>
         </div>
-        <div data-ui="depReview" class="ct-dep-review" hidden></div>
-        <div data-ui="depList" class="ct-dep-list"></div>
-        <p class="muted">仅补齐缺失脚本和待解析项，不覆盖项目定制。备份为同目录 TXT 资源，不参与脚本注册。生成时按角色需求自动检查。</p>
+        <div class="ct-group ct-variant-box ct-transitions">
+          <div class="ct-variant-status">
+            <b>动画过渡设置</b>
+            <label>默认过渡（秒）<input data-ui="blend" title="状态切换时的混合秒数。0 直接切换，蓝色的自动过渡同步更新。" type="number" min="0" step="any" value="0"></label>
+          </div>
+          <details><summary>设置两个动作之间的过渡</summary>
+            <div class="ct-variant-status"><b>从哪个动作切到哪个动作</b><button data-ui="allPairs" class="ct-soft">一键生成全部过渡</button></div>
+            <p class="muted">为每对动作设置来回切换的时间，跳过借用待机动画的动作。蓝色时间随默认值变化，手动填写的时间会保留。</p>
+            <div data-ui="pairs"></div>
+            <div class="ct-variant-status"><button data-ui="addPair" class="ct-link">＋ 添加过渡</button>
+              <span class="muted grow" data-ui="pairCount"></span><button data-ui="clearAuto" class="ct-link" hidden>清除自动项</button></div>
+            <p class="muted">切入下列动作时的过渡秒数。留空继承默认值，0 为直接切换。</p>
+            <div data-ui="blendRows" class="ct-blends"></div>
+          </details>
+        </div>
       </section>
       ${pane('output','生成设置')}
         <div class="ct-group ct-paths">

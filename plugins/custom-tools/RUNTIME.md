@@ -49,6 +49,7 @@
 | 字段 | 初始值 | 作用 |
 | --- | --- | --- |
 | 自定义动作播放 (`overrideEnabled`) | 开启 | 开启后可以选择导航、点播和互动时播放的动作。关闭后沿用角色原来的动作，语音联动仍然有效。 |
+| 接管动作时面向相机 (`faceCamera`) | 关闭 | 仅在开启自定义动作播放后生效。接管站定动作时让角色根节点沿水平面平滑转向相机，保留 Model 的朝向校正。走跑、控制器切换和外部转向优先。 |
 | 随机换动作 (`randomize`) | 关闭 | 同一组有多段动画时，勾选后随机挑选，尽量避开上一段。不勾选则按顺序轮换。选具体编号时只播那一段。 |
 | 自选入场动作 (`receiveStart`) | 开启 | 开始导航时播放下方选定的动作。不勾选则沿用原动作。角色刚加载时的入场动画不受影响。 |
 | 入场时播放 (`targetStart`) | 留空 | 选择入场动作。选入场组可以轮换，选入场 1 则固定播放这一段。 |
@@ -69,7 +70,7 @@
 | 哪些动作可替换 (`assistantActions`) | 留空 | 不勾选表示全部动作。只想更换讲解动作时，只勾选讲解。这里的选择不影响导航、互动和语音联动。 |
 | 点播讲解时播放 (`explainTarget`) | 留空 | 收到讲解点播后使用这里选的动画。请确保上方允许讲解。只换动作，不切换录音。 |
 | 启用互动动作 (`customEnabled`) | 关闭 | 当项目发出约定的互动通知时，角色会播放选定的动画。例如点击角色后挥手。项目需要已有对应的互动。 |
-| 互动名称 (`customEvent`) | 留空 | 复制项目中已有的互动名称，例如 guide:wave。大小写必须完全一致。请勿使用以 navigator_ 或 assistant_ 开头的名称。 |
+| 互动名称 (`customEvent`) | 留空 | 复制项目已有的互动名称，例如 guide:wave。大小写必须完全一致。请避开 navigator_、assistant_ 前缀及引擎生命周期事件，例如 update、start、destroy。 |
 | 只收本角色的通知 (`customEntity`) | 开启 | 勾选时只响应单独发给本角色的通知。取消勾选后只响应发给全场的通知，多个角色可能一起做动作。 |
 | 互动时播放 (`customTarget`) | 留空 | 选择收到互动通知后要播放的动作。选整组可以轮换，选具体编号只播这一段。未选择时不会播放。 |
 | 有语音时自动讲解 (`autoExplain`) | 关闭 | 角色待机时听到讲解音频就切换讲解动作，播完后返回待机。已有讲解动作安排时建议关闭，避免重复切换。 |
@@ -112,7 +113,7 @@ ctrl.overrideEnabled = false;        // 沿用助手默认行为
 
 新生成的模板始终挂载 ctAnimVariants。关闭自定义动作播放时仍可显式调用 playExact 或 playGroup。单动作默认沿用 sdsAssistant 的事件处理。勾选「有语音时自动讲解」后，ctAnimVariants 独立监听所选音槽（默认 assistant），识别整组待机和讲解，停音后默认等待 0.12 秒再退出自己触发的讲解。已有模板可继续使用原 ctExplainOnSpeech，重新生成时合并到 ctAnimVariants，避免重复监听。
 
-确认宿主加载 gamescript.js 后，单独调用 sdsAssistant.say 验证。检查 entity.audioPlayer.getSlot('assistant').isPlaying 与 entity.anim.baseLayer.activeState 的变化。如果语音由外部音频组件播放，请由业务侧发送 assistant_playAnim 控制讲解和待机。
+确认宿主加载 gamescript.js 后，单独调用 sdsAssistant.say 验证。按角色的音频路径检查 `entity.audioPlayer.getSlot('assistant')`、`entity.sound.slot('assistant')` 或同通道 `sdsLipSync.isPlaying`，并观察 `entity.anim.baseLayer.activeState`。如果语音由外部音频组件播放，请由业务侧发送 assistant_playAnim 控制讲解和待机。
 
 ## 先确认宿主能力
 

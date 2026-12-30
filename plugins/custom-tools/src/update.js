@@ -45,14 +45,73 @@ function shape(data,modelId) {
   return {rootKey:roots[0][0],childKey:models[0][0]};
 }
 
-function references(value,ids) {
-  if (value==null) return false;
-  if (typeof value==='object') return Object.entries(value).some(([k,v])=>{
-    if (['walkSpeed','runSpeed','defaultMouthSpeed','blendShapeScale','mouthSpeed','smoothFactor','gain'].includes(k)
-      && typeof v==='number') return false;
-    return ids.has(k)||references(v,ids);
+function linkedModel(entities,root,keys) {
+  const rootId=root.get('resource_id'),map=root.get('template_ent_ids')||{};
+  const matches=Object.keys(map).filter(id=>map[id]===keys.childKey);
+  const child=matches.length===1 && entities.get(matches[0]);
+  if(!child || entities.get(rootId)!==root || map[rootId]!==keys.rootKey ||
+      child.get('parent')!==rootId || !child.get('components.model') || !child.get('components.anim'))
+    throw Error('场景实例结构不匹配，请用旧资源改名');
+  return child;
+}
+
+function waitForSave(doc,label){
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('等待'+label+' 保存超时，请检查连接后重试')),15000);
+    try{doc.whenNothingPending(()=>{clearTimeout(timer);resolve();});}
+    catch(e){clearTimeout(timer);reject(e);}
   });
-  return ids.has(String(value));
+}
+// A local Asset.set updates the Observer before the server-side template
+// pipeline can see the new revision. Wait for this asset, not just the scene.
+async function waitForTemplate(g,template,expected,guard) {
+  const store=g.realtime?.assets,id=idOf(template),key=template.get('uniqueId');
+  // Older Editor builds without realtime asset access still have to pass
+  // the full instance verification below.
+  if(typeof store?.get!=='function')return;
+  const doc=key!=null && store.get(key);
+  if(!doc || doc.loaded===false || typeof doc.whenNothingPending!=='function' || Number(doc.id)!==id)
+    throw Error('无法确认模板 #'+id+' 的保存状态，请等待同步后重试');
+  await waitForSave(doc,'模板 #'+id);
+  guard();
+  if(store.get(key)!==doc || doc.loaded===false || Number(doc.id)!==id ||
+     g.assets.get(id)!==template || !same(doc.data?.data,expected) || !same(template.get('data'),expected))
+    throw Error('模板 #'+id+' 在保存期间已变化，请刷新冲突再试');
+}
+
+// Only a new, intact two-node instance can be discarded automatically.
+// Never delete a previous instance, extra children or a collaborator's edit.
+function instanceRollback(entities,root,previous,templateId,parentId,keys) {
+  const rootId=root.get('resource_id');
+  if(!rootId || previous.has(rootId) || root.get('parent')!==parentId ||
+      Number(root.get('template_id'))!==templateId || typeof entities.delete!=='function')return;
+  const child=linkedModel(entities,root,keys),childId=child.get('resource_id');
+  if(!childId || previous.has(childId) || !same(root.get('children'),[childId]) ||
+     !same(child.get('children'),[]) || Object.keys(root.get('template_ent_ids')).length!==2 ||
+     !root.json || !child.json)return;
+  const ids=new Set([rootId,childId]);
+  const snapshot=()=>stable([root.json(),child.json()]);
+  const initial=snapshot();
+  return async()=>{
+    if(entities.get(rootId)!==root || entities.get(childId)!==child || snapshot()!==initial ||
+       entities.list().some(e=>!ids.has(e.get('resource_id')) &&
+         (ids.has(e.get('parent')) || references(e.get('components'),ids) || references(e.get('template_ent_ids'),ids))))
+      return false;
+    await entities.delete([root],{history:false});
+    return !entities.get(rootId) && !entities.get(childId);
+  };
+}
+
+function references(value,ids) {
+  if (value==null) return;
+  if (typeof value!=='object')return ids.has(String(value))?{id:value,path:[]}:undefined;
+  for(const [k,v] of Object.entries(value)){
+    if (['walkSpeed','runSpeed','defaultMouthSpeed','blendShapeScale','mouthSpeed','smoothFactor','gain'].includes(k)
+      && typeof v==='number') continue;
+    if(ids.has(k))return {id:k,path:[k]};
+    const hit=references(v,ids);
+    if(hit){hit.path.unshift(k);return hit;}
+  }
 }
 function readScene(editor,method,id) {
   return new Promise((resolve,reject)=>{
@@ -63,17 +122,41 @@ function readScene(editor,method,id) {
     else editor.call(method,id,(err,x)=>err?fail():done(x));
   });
 }
-async function checkOtherScenes(editor,sceneId,ids,guard) {
+// Known asset fields give a precise diagnosis. Keep ambiguous matches in
+// scripts, settings and other metadata conservative without calling them links.
+function sceneProblem(scene,data,ids) {
+  const label='场景「'+scene.name+'」#'+scene.id;
+  const entities=data?.entities;
+  if(!entities || typeof entities!=='object' || Array.isArray(entities))
+    return label+' 缺少实体数据，无法核对引用。请刷新场景后重试。';
+  const links=[];
+  for(const [key,e] of Object.entries(entities)){
+    const graph=e?.components?.anim?.stateGraphAsset;
+    const name='「'+(e?.name||key)+'」';
+    if(ids.has(String(e?.template_id)))links.push(name+' 引用模板 #'+e.template_id);
+    if(ids.has(String(graph)))links.push(name+' 引用状态机 #'+graph);
+  }
+  if(links.length)return label+' 仍在使用旧资源。\n'+links.slice(0,4).join('\n')+
+    (links.length>4?'\n另有 '+(links.length-4)+' 处引用。':'');
+  const hit=references({entities,settings:data.settings},ids);
+  if(hit)return label+' 的 '+hit.path.join('.')+' 匹配 #'+hit.id+'，无法排除引用。';
+}
+export async function checkOtherScenes(editor,sceneId,ids,guard) {
+  guard();
   const list=await readScene(editor,'scenes:list');
-  if (!Array.isArray(list)||!list.some(s=>String(s.id)===String(sceneId))) throw Error('无法核对场景列表');
+  if (!Array.isArray(list)||list.some(s=>!s?.id)||!list.some(s=>String(s.id)===String(sceneId))) throw Error('无法核对场景列表');
   const queue=list.filter(s=>String(s.id)!==String(sceneId));
   while (queue.length) {
     guard();
-    await Promise.all(queue.splice(0,4).map(async scene=>{
-      const data=await readScene(editor,'scenes:get',scene.id);
-      if (!data?.entities || references(data.entities,ids) || references(data.settings,ids))
-        throw Error('场景「'+scene.name+'」可能引用旧资源，请使用覆盖或改名');
+    const problems=await Promise.all(queue.splice(0,4).map(async scene=>{
+      let data;
+      try{data=await readScene(editor,'scenes:get',scene.id);}
+      catch(e){return '场景「'+scene.name+'」#'+scene.id+' · '+e.message;}
+      return sceneProblem(scene,data,ids);
     }));
+    guard();
+    const problem=problems.find(Boolean);
+    if(problem)throw Error(problem+'\n已阻止删除。更新同一角色可选「保留旧副本」或「覆盖」。要保留旧实例，请选「旧资源改名」。');
   }
 }
 function checkLocal(g,ids,skipTemplate,skipEntities=new Set()) {
@@ -127,33 +210,63 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
   const linked=oldT?entities.list().filter(e=>Number(e.get('template_id'))===idOf(oldT)):[];
   const preserve=!!origin || (ti && (keepsId(ti.action)||linked.length));
   const keys=preserve?shape(templateData,origin?(s.originalModelId??s.modelId):undefined):null;
+  const instanceVersion=(root,child)=>stable([root.get('template_ent_ids'),root.get('parent'),
+    child.get('components.model'),child.get('components.anim'),child.get('components.script'),child.get('components.sound')]);
   const links=linked.map(root=>{
-    const map=root.get('template_ent_ids')||{};
-    const childId=Object.keys(map).find(id=>map[id]===keys.childKey);
-    const child=childId&&entities.get(childId);
-    if (!child || map[root.get('resource_id')]!==keys.rootKey) throw Error('场景实例结构不匹配，请用旧资源改名');
-    return {root,child,childId};
+    const child=linkedModel(entities,root,keys);
+    return {root,child,childId:child.get('resource_id'),version:instanceVersion(root,child)};
   });
   const removals=plan.filter(p=>p.action==='remove');
   const removedIds=new Set(removals.map(p=>String(p.asset.id)));
   const backups=[],renamed=[],added=[],undo=[];
+  // Observers can still return their last value after removal from the registry.
+  // Pin actual input assets and all uploaded replacements through the final check.
+  const uploaded=new Map();
+  const sourceVersion=a=>stable([a.get('type'),a.get('path'),a.get('file.hash'),a.get('data.mapping'),a.get('data.events')]);
+  const sources=[...new Set([s.modelId,...s.rows.map(row=>row.id)])].map(id=>{
+    const a=assets.get(id);
+    if(!a)throw Error('模型或动画 #'+id+' 已移除，请重新扫描');
+    return {id,a,version:sourceVersion(a)};
+  });
+  function checkResources(){
+    for(const {id,a,version} of sources){
+      if(assets.get(id)!==a || sourceVersion(a)!==version)throw Error('模型或动画 #'+id+' 已变化，请重新扫描');
+    }
+    for(const [a,version] of uploaded){
+      if(assets.get(idOf(a))!==a || fingerprint(a)!==version)throw Error('备份或新资源 #'+idOf(a)+' 已变化，请重新核对');
+    }
+  }
+  function checkLinks(){
+    for(const {root,child,version} of links){
+      if(root.get('template_id')!=idOf(oldT)||linkedModel(entities,root,keys)!==child||
+          instanceVersion(root,child)!==version)throw Error('关联实例已变化，请重新核对');
+    }
+  }
   const partsFor=(graphId,childId)=>components(s,graphId,childId,k=>g.schema.components.getDefaultData(k));
-  let committed=false;
+  let committed=false,createdRootId,discardInstance;
   function writable() {
     guard();
     if(!editor.call('permissions:write')) throw Error('编辑权限已变化');
   }
   function change(obj,path,value) {
     writable();
-    const before=copy(obj.get(path));
+    // Some Editor observers report null for missing components. Restore an
+    // absent field with unset, while keeping a genuinely authored null.
+    function read(){
+      const current=obj.get(path),i=path.lastIndexOf('.');
+      if(current===null && i>=0 && !Object.hasOwn(obj.get(path.slice(0,i))||{},path.slice(i+1)))return;
+      return current;
+    }
+    const before=copy(read());
     if (same(before,value)) return;
     const next=copy(value);
     undo.push(()=>{
-      if (!same(obj.get(path),next)) throw Error('内容已变化');
+      if (!same(read(),next)) throw Error('内容已变化');
       if (before===undefined) obj.unset(path);else obj.set(path,before);
+      if (!same(read(),before)) throw Error('未能恢复原值');
     });
     if (next===undefined) obj.unset(path);else obj.set(path,copy(next));
-    if (!same(obj.get(path),next)) throw Error('回读不一致 '+path);
+    if (!same(read(),next)) throw Error('回读不一致 '+path);
   }
   function occupant(folderId,name) {
     return assets.list().find(a=>Number(a.get('path')?.at(-1))===folderId &&
@@ -169,18 +282,17 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
     if (!a || s.catalog.byId.has(idOf(a))) throw Error('未返回新资源，请核对 '+name);
     added.push(a);
     writable();
-    if (a.get('type')!==type || a.get('name')!==name || Number(a.get('path')?.at(-1))!==folderId ||
+    if (assets.get(idOf(a))!==a || a.get('type')!==type || a.get('name')!==name || Number(a.get('path')?.at(-1))!==folderId ||
         !same(a.get('data'),data)) throw Error('新资源回读不一致 #'+idOf(a));
+    uploaded.set(a,fingerprint(a));
     return a;
   }
   try {
     writable();
     validateChoices(assets,plan);
     if (removals.length) {
-      progress('核对其他场景和资源引用');
+      progress('核对当前场景和资源引用');
       checkLocal(g,removedIds,oldT,new Set(links.flatMap(x=>[x.childId,x.root.get('resource_id')])));
-      await checkOtherScenes(editor,sceneId,removedIds,writable);
-      validateChoices(assets,plan);
     }
     let savedGraph;
     for (const item of [gi,ti]) {
@@ -189,26 +301,36 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
       const original=get(item);
       const data=copy(original.get('data'));
       if (item===ti && savedGraph) for (const e of Object.values(data.entities||{})) {
-        if (e.components?.anim?.stateGraphAsset===idOf(oldG)) e.components.anim.stateGraphAsset=idOf(savedGraph);
+        if (Number(e.components?.anim?.stateGraphAsset)===idOf(oldG)) e.components.anim.stateGraphAsset=idOf(savedGraph);
       }
       const saved=await upload(item.asset.type,item.name,data,item.asset.path.at(-1),original);
       backups.push({name:item.name,id:idOf(saved)});
       if (item===gi) savedGraph=saved;
     }
     validateChoices(assets,plan);
+    checkResources();
+    checkLinks();
     for (const item of plan) {
       if (keepsId(item.action)) continue;
       writable();
       validateChoices(assets,[item]);
       const a=get(item),before=a.get('name');
-      const next=item.action==='remove'?suggest(s.catalog,item.asset,'rename'):item.name;
+      const next=item.action==='remove'?suggest(s.catalog,item.asset,'rename',plan):item.name;
       progress('旧资源改名 · '+before+' → '+next);
       if (occupant(item.asset.path.at(-1),next)) throw Error('名称已占用 '+next);
-      await rename(editor,a,next);
-      renamed.push({a,before,after:fingerprint(a)});
+      try {
+        await rename(editor,a,next);
+      } finally {
+        if(a.get('name')===next)renamed.push({a,before,after:fingerprint(a)});
+      }
+      // Renaming is asynchronous. Only the name was authorized to change.
+      if(get(item)!==a || fingerprint(a,before)!==item.stamp)
+        throw Error('改名期间资源 #'+idOf(a)+' 已变化，请刷新冲突');
     }
     writable();
     validateChoices(assets,plan.filter(p=>keepsId(p.action)));
+    checkResources();
+    checkLinks();
     progress('更新动画状态机');
     const graphData=graph(s.rows,s.blend,s.pairs);
     const state=gi && keepsId(gi.action)?oldG:await upload('animstategraph',graphName(s),graphData,s.catalog.graphFolder.id);
@@ -228,16 +350,23 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
     if (ti && keepsId(ti.action)) validateChoices(assets,[ti]);
     const template=ti && keepsId(ti.action)?oldT:await upload('template',s.name,next,templateDir);
     const id=idOf(template);
+    if(state!==oldG || template!==oldT){
+      checkResources();
+      checkLinks();
+    }
+    if(oldT && entities.list().some(e=>Number(e.get('template_id'))===idOf(oldT) && !linked.includes(e)))
+      throw Error('关联实例已变化，请刷新冲突');
     if (template===oldT) change(template,'data',next);
     const verifiedLinks=[];
     for(const {root,child,childId} of links) {
       writable();
-      if (entities.get(childId)!==child || root.get('template_id')!=idOf(oldT)) throw Error('场景实例已变化');
+      if (root.get('template_id')!=idOf(oldT) || linkedModel(entities,root,keys)!==child)
+        throw Error('场景实例已变化');
       const prior=templateData.entities[childKey];
       if (root.get('name')===templateData.entities[rootKey].name) change(root,'name',rootData.name);
       for(const field of ['rotation','scale']) if(same(child.get(field),prior[field])) change(child,field,model[field]);
       const merged=mergeModel(child.get('components'),partsFor(stateId,childId));
-      verifiedLinks.push({child,childId,merged});
+      verifiedLinks.push({root,child,childId,merged});
       for (const key of ['model','anim','script','sound']) if(merged[key]) change(child,'components.'+key,merged[key]);
       if (!merged.sound && child.get('components.sound')) change(child,'components.sound',undefined);
       if (template!==oldT) change(root,'template_id',id);
@@ -246,21 +375,59 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
     let root=linked.find(e=>e.get('parent')===sceneRootId);
     if (!root) {
       writable();
+      if(template===oldT){
+        progress('等待模板保存后创建实例');
+        await waitForTemplate(g,template,next,writable);
+        writable();
+      }
+      if(assets.get(id)!==template || template.get('path')?.at(-1)!==templateDir ||
+          assets.get(stateId)!==state || !same(state.get('data'),graphData) || !same(template.get('data'),next) ||
+          entities.list().some(e=>Number(e.get('template_id'))===id && (!linked.includes(e)||e.get('parent')===sceneRootId)))
+        throw Error('资源或关联实例已变化，请刷新冲突');
+      const previous=new Set(entities.list().map(e=>e.get('resource_id')));
       [root]=await assets.instantiateTemplates([template],sceneRoot,{history:true,select:false});
+      createdRootId=root?.get('resource_id');
       writable();
+      if(!createdRootId || previous.has(createdRootId))throw Error('未返回新的场景实例，请核对层级');
+      discardInstance=instanceRollback(entities,root,previous,id,sceneRootId,{rootKey,childKey});
+    }
+    if(removals.length){
+      // The shared graph can still be referenced by a retained template
+      // or by the previous server revision of a migrated instance.
+      progress('等待关联实例保存');
+      if(template===oldT && !createdRootId)await waitForTemplate(g,template,next,writable);
+      const scene=g.realtime?.scenes?.current;
+      if(typeof scene?.whenNothingPending==='function'){
+        await waitForSave(scene,'场景 #'+sceneId);
+        writable();
+        if(scene!==g.realtime.scenes.current||!scene.data?.entities)throw Error('无法确认场景已保存，请重新核对');
+        if(Object.values(scene.data.entities).some(e=>removedIds.has(String(e?.template_id))||
+          references(e?.components,removedIds)) || references(scene.data.settings,removedIds))
+          throw Error('当前场景仍引用旧资源，已停止删除');
+      }
+      // Another scene may have gained a reference during uploads or renames.
+      progress('删除前复查其他场景引用');
+      await checkOtherScenes(editor,sceneId,removedIds,writable);
     }
     writable();
+    checkResources();
+    if(assets.get(id)!==template || assets.get(stateId)!==state || Number(state.get('path')?.at(-1))!==s.catalog.graphFolder.id ||
+       state.get('name')!==(state===oldG?gi.asset.name:graphName(s)) ||
+       template.get('name')!==(template===oldT?ti.asset.name:s.name))
+      throw Error('模板或状态机已变化，请刷新冲突');
     if (!root || root.get('template_id')!=id || root.get('parent')!==sceneRootId ||
         entities.get(root.get('resource_id'))!==root || template.get('path')?.at(-1)!==templateDir)
       throw Error('请核对当前场景 Root 下的实例及 template 目录');
     if (!same(template.get('data'),next)||!same(state.get('data'),graphData)) throw Error('资源已变更，已停止处理');
     verifyModel(template.get('data.entities.'+childKey+'.components'),model.components,childKey,'模板');
-    for(const {child,childId,merged} of verifiedLinks)
+    for(const {root:owner,child,childId,merged} of verifiedLinks){
+      if(owner.get('template_id')!=id || linkedModel(entities,owner,keys)!==child)
+        throw Error('关联实例已变化，请重新核对');
       verifyModel(child.get('components'),merged,childId,'关联实例 '+childId);
+    }
     if(!linked.includes(root)){
-      const entry=Object.entries(root.get('template_ent_ids')||{}).find(([,key])=>key===childKey);
-      if(!entry)throw Error('新实例缺少 Model 映射');
-      verifyModel(entities.get(entry[0])?.get('components'),model.components,entry[0],'新实例');
+      const child=linkedModel(entities,root,{rootKey,childKey});
+      verifyModel(child.get('components'),model.components,child.get('resource_id'),'新实例');
     }
     if (removals.length) {
       checkLocal(g,removedIds);
@@ -281,17 +448,22 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
   } catch(error) {
     let uncertain=committed;
     if (!committed) {
+      if(discardInstance){
+        try{writable();if(await discardInstance())createdRootId=null;}
+        catch{uncertain=true;}
+      }
       for (const revert of undo.reverse()) {
         try {writable();revert();} catch {uncertain=true;}
       }
       for (const {a,before,after} of renamed.reverse()) {
         try {
           writable();
-          if (fingerprint(a)!==after) throw Error('旧资源已变化');
+          if (assets.get(idOf(a))!==a || fingerprint(a)!==after) throw Error('旧资源已变化');
           const clash=occupant(a.get('path').at(-1),before);
           if (clash) {
-            if (!added.includes(clash)) throw Error('名称已占用');
-            await rename(editor,clash,before+'Pending'+idOf(clash));
+            const pending=before+'Pending'+idOf(clash);
+            if (uploaded.get(clash)!==fingerprint(clash) || occupant(a.get('path').at(-1),pending)) throw Error('名称已占用');
+            await rename(editor,clash,pending);
           }
           writable();
           await rename(editor,a,before);
@@ -299,6 +471,7 @@ export async function updateExisting({s,plan,editor,pc,sceneId,sceneRoot,guard,p
       }
     }
     const notes=[error?.message||'请求失败'];
+    if(createdRootId)notes.push('请核对场景实例 '+createdRootId);
     if (uncertain) notes.push('请核对相关资源 #'+plan.map(p=>p.asset.id).join('、#'));
     if (added.length) notes.push('已创建并保留 #'+added.map(idOf).join('、#'));
     throw Error(notes.join(' · '));

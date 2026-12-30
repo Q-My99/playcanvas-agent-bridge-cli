@@ -5,14 +5,15 @@ const sameFolder=(a,b)=>a.path.at(-1)===b.path.at(-1);
 export function available(c,a,name) {
   return ![...c.byId.values()].some(x=>sameFolder(x,a) && x.name.toLowerCase()===name.toLowerCase());
 }
-export function suggest(c,a,action) {
+export function suggest(c,a,action,reserved=[]) {
   const base=a.name+(action==='backup'?'Backup':'Old');
   let n=1;
-  while (!available(c,a,base+n)) n++;
+  while (!available(c,a,base+n) ||
+    reserved.some(item=>sameFolder(item.asset,a) && item.name?.toLowerCase()===(base+n).toLowerCase())) n++;
   return base+n;
 }
-export function fingerprint(a) {
-  return JSON.stringify(['id','type','path','name','data'].map(k=>a.get(k)));
+export function fingerprint(a,name=a.get('name')) {
+  return JSON.stringify([a.get('id'),a.get('type'),a.get('path'),name,a.get('data'),a.get('tags'),a.get('preload')]);
 }
 
 export function decisions(s,conflicts) {
@@ -24,7 +25,8 @@ export function decisions(s,conflicts) {
       errors.push('同名 '+kind(a)+' 已存在 #'+a.id+'，请选择处理方式');
       continue;
     }
-    const {action,name,stamp}=choice;
+    const {action,stamp}=choice;
+    const name=action==='rename'||action==='backup'?choice.name:'';
     if (action==='rename'||action==='backup') {
       if (!(a.type==='template'?/^[A-Za-z0-9]+$/:/^[A-Za-z0-9_-]+$/).test(name||'')) {
         errors.push(label+(a.type==='template'?' 名称只能使用英文字母和数字':' 名称仅支持英文、数字、下划线和连字符'));

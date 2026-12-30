@@ -35,14 +35,14 @@ export async function inspectClips(runtime,modelId,ids,signal) {
 
 // Compare all remaining animation samples. Numeric source paths become named
 // paths after repacking glTF's interleaved weights.
-export function compareTracks(source,copy,layout,destination=layout) {
+export function compareTracks(source,copy,layout,destination=layout,hiddenPaths=null) {
   function paths(track,nodes) {
     const map=new Map();
     for (const curve of track.curves) for (const path of curve.paths) {
       const prop=path.propertyPath[0];
-      const target=/^weight\.\d+$/.test(prop)
+      const target=!hiddenPaths && /^weight\.\d+$/.test(prop)
         ? 'weight.name.'+nodes.get(path.entityPath.at(-1))?.[Number(prop.slice(7))] : prop;
-      if (target==='weight.name.jawOpen') continue;
+      if (!hiddenPaths && target==='weight.name.jawOpen') continue;
       const key=JSON.stringify([path.entityPath,path.component,target]);
       if (map.has(key)) throw Error('重复动画路径 '+key);
       map.set(key,curve);
@@ -50,7 +50,18 @@ export function compareTracks(source,copy,layout,destination=layout) {
     return map;
   }
   const a=paths(source,layout),b=paths(copy,destination);
-  if (jawTracks(copy,destination).length || source.duration!==copy.duration || a.size!==b.size)
+  // Prop copies must keep *all* original samples, including keyed speech.
+  if(hiddenPaths)for(const path of hiddenPaths) {
+    const key=JSON.stringify([path,'graph','localScale']),curve=b.get(key);
+    const times=copy.inputs[curve?.input]?.data,values=copy.outputs[curve?.output]?.data;
+    if(a.has(key)||!curve||![0,1].includes(curve.interpolation)||!times?.length||
+      times[0]!==0||times[times.length-1]!==source.duration||
+      times.some((t,i)=>!Number.isFinite(t)||(i>0&&t<=times[i-1]))||
+      !values||values.length!==times.length*3||!values.every(x=>x===0))
+      throw Error('导入后未能验证道具隐藏轨道 '+path.at(-1));
+    b.delete(key);
+  }
+  if ((!hiddenPaths && jawTracks(copy,destination).length) || source.duration!==copy.duration || a.size!==b.size)
     throw Error('副本口型、时长或曲线数量校验失败');
   // The importer normalizes quaternions back to float32.
   const equal=(x,y,epsilon=0)=>x.length===y.length && x.every((v,i)=>Math.abs(v-y[i])<=epsilon);
@@ -65,7 +76,7 @@ export function compareTracks(source,copy,layout,destination=layout) {
   return a.size;
 }
 
-async function readBytes(a,signal) {
+export async function readBytes(a,signal) {
   const controller=new AbortController(),cancel=()=>controller.abort();
   if(signal?.aborted)throw Error('已取消');
   signal?.addEventListener('abort',cancel,{once:true});
@@ -106,6 +117,85 @@ function modelSignature(buffer) {
   return JSON.stringify([meshes,bones]);
 }
 
+export async function importGlbCopy({assets,registry,id,type,dir,parentId,out,guard,created,verify}) {
+  guard();
+  const parent=assets.get(parentId);
+  if (parent?.get('type')!=='folder') throw Error('缺少输出目录');
+  const hash=await digest(out);
+  const filename=dir+'_'+id+'_'+hash.slice(0,12)+'.glb';
+  guard();
+  const directories=()=>assets.list().filter(a=>a.get('path')?.at(-1)===parentId &&
+    a.get('name')?.toLowerCase()===dir.toLowerCase());
+  const dirs=directories();
+  if(dirs.length>1 || (dirs.length && (dirs[0].get('type')!=='folder'||dirs[0].get('name')!==dir)))
+    throw Error(dir+' 目录重名，请先整理');
+  let folder=dirs[0];
+  if (!folder) {
+    folder=await assets.createFolder({name:dir,folder:parent});
+    created.push(Number(folder.get('id')));
+  }
+  guard();
+  const group=Number(folder.get('id'));
+  const checkFolder=()=>{
+    const current=directories();
+    if(!group || assets.get(parentId)!==parent || assets.get(group)!==folder || current.length!==1 ||
+      current[0]!==folder || folder.get('name')!==dir || folder.get('type')!=='folder')
+      throw Error('无法确认副本目录 '+dir);
+  };
+  checkFolder();
+  const sources=()=>assets.list().filter(a=>a.get('path')?.includes(group) && a.get('type')==='scene' &&
+    a.get('name')?.toLowerCase()===filename.toLowerCase());
+  const matches=sources();
+  if(matches.length>1 || (matches.length && matches[0].get('name')!==filename))
+    throw Error('存在同名副本冲突，请检查 '+dir);
+  let scene=matches[0];
+  if (!scene) {
+    const prior=new Set(assets.list().map(a=>Number(a.get('id'))));
+    const file=new File([out],filename,{type:'model/gltf-binary'});
+    scene=await assets.upload({name:filename.slice(0,-4),type:'scene',filename,file,folder,preload:false},
+      {useContainers:false,createFBXFolder:true,overwriteTexture:false,overwriteAnimation:false,
+        overwriteModel:false,overwriteMaterial:false,useGlb:true,animUseFbxFilename:true});
+    if (!scene) throw Error('未收到导入结果，请检查 '+dir+' 目录');
+    if(prior.has(Number(scene.get('id'))))throw Error('导入返回已有资源，请检查 '+dir);
+    created.push(Number(scene.get('id')));
+  }
+  const sourceId=Number(scene.get('id'));
+  function readOutput(){
+    checkFolder();
+    const current=sources();
+    if(!sourceId || assets.get(sourceId)!==scene || scene.get('name')!==filename ||
+       current.length!==1 || current[0]!==scene)throw Error('副本来源或目录已变化 #'+sourceId);
+    if (scene.get('task')==='failed') throw Error('服务器导入失败 #'+sourceId);
+    const children=assets.list().filter(a=>Number(a.get('source_asset_id'))===sourceId && a.get('path')?.includes(group));
+    const output=children.filter(a=>a.get('type')===type);
+    if (output.length>1) throw Error('导入得到多个候选资源 #'+sourceId);
+    return {children,child:output[0]};
+  }
+  for (let attempt=0;attempt<240;attempt++) {
+    guard();
+    const {child}=readOutput(),cid=Number(child?.get('id'));
+    if (child && registry.get(cid) && !scene.get('task')) {
+      const hash=child.get('file.hash');
+      const resource=await loadTrack(registry,cid,undefined,type);
+      // A server reimport, move or duplicate can arrive during either await.
+      function checkOutput(){
+        guard();
+        const output=readOutput(),loaded=registry.get(cid);
+        if(scene.get('task') || output.child!==child || assets.get(cid)!==child ||
+           child.get('file.hash')!==hash || loaded?.resource!==resource ||
+           (loaded.file?.hash && hash && loaded.file.hash!==hash))
+          throw Error('导入副本已变化或尚未同步 #'+cid);
+        return output.children;
+      }
+      await verify(resource,child,checkOutput(),cid,checkOutput);
+      checkOutput();
+      return cid;
+    }
+    await new Promise(resolve=>setTimeout(resolve,300));
+  }
+  throw Error('导入超时，请稍后重试 #'+sourceId);
+}
+
 // Use the same scene conversion as the self-hosted editor. It emits model
 // and animation assets. Only verified derivatives are referenced by the role.
 export async function prepareClips({assets,runtime,modelId,ids,folderId,guard,progress,created,
@@ -129,49 +219,17 @@ export async function prepareClips({assets,runtime,modelId,ids,folderId,guard,pr
     guard();
     const fix=type==='model' && normals;
     const dir=fix?'CTMorphNormals':'CTJawFree',parentId=fix?roleFolderId:folderId;
-    const parent=assets.get(parentId);
-    if (parent?.get('type')!=='folder') throw Error('缺少输出目录');
     const src=assets.get(id);
     const version=src.get('file.hash');
     const input=await readBytes(registry.get(id));
     if(fix && (normals.id!==id || normals.hash!==await digest(input)))throw Error('主模型已变更，请重新检测表情法线');
     const out=transform(input,layout);
-    const hash=await digest(out);
-    const filename=dir+'_'+id+'_'+hash.slice(0,12)+'.glb';
-    guard();
-    if (src.get('file.hash')!==version) throw Error('资源已变动，请重新扫描');
-    const dirs=assets.list().filter(a=>a.get('path')?.at(-1)===parentId && a.get('name')===dir);
-    if(dirs.length>1 || (dirs.length && dirs[0].get('type')!=='folder'))throw Error(dir+' 目录重名，请先整理');
-    let folder=dirs[0];
-    if (!folder) {
-      folder=await assets.createFolder({name:dir,folder:parent});
-      created.push(Number(folder.get('id')));
-    }
-    guard();
-    const group=Number(folder.get('id'));
-    if(!group || folder.get('path')?.at(-1)!==parentId)throw Error('无法确认副本目录');
-    const matches=assets.list().filter(a=>a.get('path')?.includes(group) && a.get('type')==='scene' && a.get('name')===filename);
-    if(matches.length>1)throw Error('存在多个同名副本，请检查 '+dir);
-    let scene=matches[0];
-    if (!scene) {
-      const file=new File([out],filename,{type:'model/gltf-binary'});
-      scene=await assets.upload({name:filename.slice(0,-4),type:'scene',filename,file,folder,preload:false},
-        {useContainers:false,createFBXFolder:true,overwriteTexture:false,overwriteAnimation:false,
-          overwriteModel:false,overwriteMaterial:false,useGlb:true,animUseFbxFilename:true});
-      if (!scene) throw Error('未收到导入结果，请检查 '+dir+' 目录');
-      created.push(Number(scene.get('id')));
-    }
-    const sourceId=Number(scene.get('id'));
-    for (let attempt=0;attempt<240;attempt++) {
+    const guardSource=()=>{
       guard();
-      if (scene.get('task')==='failed') throw Error('服务器导入失败 #'+sourceId);
-      const children=assets.list().filter(a=>Number(a.get('source_asset_id'))===sourceId && a.get('path')?.includes(group));
-      const output=children.filter(a=>a.get('type')===type);
-      if (output.length>1) throw Error('导入得到多个候选资源 #'+sourceId);
-      const child=output[0], cid=Number(child?.get('id'));
-      if (child && registry.get(cid) && !scene.get('task')) {
-        const resource=await loadTrack(registry,cid,undefined,type);
-        guard();
+      if (src.get('file.hash')!==version) throw Error('资源已变动，请重新扫描');
+    };
+    return importGlbCopy({assets,registry,id,type,dir,parentId,out,guard:guardSource,created,
+      async verify(resource,child,children,cid,checkOutput){
         if (type==='animation') {
           compareTracks(registry.get(id).resource,resource,layout,destination);
           // Suppress preload of the metadata-only geometry produced alongside the clip.
@@ -183,7 +241,7 @@ export async function prepareClips({assets,runtime,modelId,ids,folderId,guard,pr
             throw Error('模型网格或表情顺序不一致 #'+cid);
           if(fix) {
             const copy=await readBytes(registry.get(cid));
-            guard();
+            checkOutput();
             if(modelSignature(copy)!==modelSignature(out) || inspectMorphNormals(copy).issues.length)
               throw Error('导入后网格或表情法线不符合预期，已停止绑定 #'+cid);
             if(assets.get(id)?.get('file.hash')!==version)throw Error('主模型已变更，请重新检测');
@@ -196,11 +254,8 @@ export async function prepareClips({assets,runtime,modelId,ids,folderId,guard,pr
             if(JSON.stringify(child.get('data.mapping'))!==JSON.stringify(wanted))throw Error('材质映射回读失败 #'+cid);
           }
         }
-        return cid;
       }
-      await new Promise(resolve=>setTimeout(resolve,300));
-    }
-    throw Error('导入超时，请稍后重试 #'+sourceId);
+    });
   }
   for (const id of conflicts) {
     progress('保留眨眼和身体动作 · '+assets.get(id).get('name'));

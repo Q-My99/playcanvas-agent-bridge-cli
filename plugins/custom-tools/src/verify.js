@@ -22,7 +22,8 @@ export function verifyModel(actual,expected,guid,label='数字人') {
     if(!['sdsAudioPlayer','sdsAssistant','sdsLipSync','blinkEyes','ctMouthDriver','ctAnimVariants'].includes(name))continue;
     const attributes={...want.attributes};
     if(name==='sdsLipSync')attributes.fallbackAudioPlayerEntity=guid;
-    require(matches(got.attributes||{},attributes),name+' 属性或实体引用');
+    const mismatch=Object.keys(attributes).find(key=>!matches(got.attributes?.[key],attributes[key]));
+    require(mismatch===undefined,name+' 属性或实体引用 · '+mismatch);
   }
   if(expected.sound) {
     require(actual.sound?.positional===false,'Sound 空间设置');

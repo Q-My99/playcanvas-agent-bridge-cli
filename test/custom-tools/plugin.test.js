@@ -4,6 +4,7 @@ const controlAttrs=Object.fromEntries([...source.matchAll(/CtAnimVariants\.attri
 import {test,expect} from 'bun:test';
 import {catalog,templateName,validName,mapping,resolveRows,graph,components,defaults,check,inspectModel} from '../../plugins/custom-tools/src/core.js';
 import {bridge} from '../../plugins/custom-tools/src/bridge.js';
+import {view} from '../../plugins/custom-tools/src/view.js';
 import {morphGlb} from './morph-fixture.js';
 
 function asset(id,type,name,path=[1,2]) {return {id,type,name,path};}
@@ -20,6 +21,12 @@ function sample() {
   return {catalog:c,modelId:c.model.id,role:c.role,name:templateName(c.role),confirmed:true,rows:mapping(c.clips),
     params:{...defaults},lip:true,select:true,shapes:inspectModel(resource)};
 }
+test('动画设置先绑定和新增动作，再做道具检查，最后统一设置默认与逐项过渡',()=>{
+  const controls=['motionTable','rows','add','variantMode','variantOrder','navRules','propScan','propItems','propCopy','propResult','blend','allPairs','pairs','blendRows'];
+  const found=Array.from(view.matchAll(/data-ui="([^"]+)"/g),m=>m[1]).filter(key=>controls.includes(key));
+  expect(found).toEqual(controls);
+  expect(view.indexOf('动画过渡设置')).toBeGreaterThan(view.indexOf('data-ui="propResult"'));
+});
 test('拼音离线转换，保留 ASCII 和数字，去掉空格和标点',()=>{
   expect(templateName('猫多哩')).toBe('MaoDuoLi');
   expect(templateName('女导游 · Xiao_long/2-试🎤')).toBe('NvDaoYouXiaolong2Shi');
@@ -107,7 +114,8 @@ function fixture() {
     delete:async xs=>xs.forEach(x=>db.delete(x.get('id')))
   };
   const entities={root:observer({resource_id:'root'}),get:id=>tree.get(id),list:()=>[...tree.values()],
-    create:data=>{log.push('entity');data.parent=data.parent.get('resource_id');for(const o of [data,...data.children]) tree.set(o.resource_id,observer(o));return tree.get(data.resource_id);}};
+    create:data=>{log.push('entity');data.parent=data.parent.get('resource_id');for(const child of data.children)child.parent=data.resource_id;
+      for(const o of [data,...data.children]) tree.set(o.resource_id,observer(o));return tree.get(data.resource_id);}};
   tree.set('root',entities.root);
   const g={assets,entities,selection:{set:()=>log.push('select')},schema:{components:{getDefaultData:()=>({})}},branchId:'main'};
   const config={project:{id:145437},scene:{id:177376}};
@@ -118,6 +126,53 @@ function fixture() {
   const state={...sample(),context:api.context()};
   return {state,log,assets,entities,db,config,api,g,tree,observer,editor,runtime,run:()=>api.generate(state,()=>{},()=>true)};
 }
+test('旧版 ctAnimVariants 可按原配置生成，只有选择面向相机时才需升级',async()=>{
+  for(const faceCamera of [false,true]){
+    const f=fixture(),call=f.editor.call;
+    const attrs={...controlAttrs};delete attrs.faceCamera;
+    const legacy=f.observer({id:92,type:'script',data:{scripts:{ctAnimVariants:{attributes:attrs}}}});
+    f.editor.call=(method,name,...args)=>method==='assets:scripts:assetByScript'&&name==='ctAnimVariants'?
+      legacy:call(method,name,...args);
+    f.state.variantMode='on';f.state.eventOptions={faceCamera};
+    if(faceCamera){
+      await expect(f.run()).rejects.toThrow('面向相机需要新版');
+      expect(f.log).toEqual([]);
+    }else{
+      const result=await f.run();
+      expect(f.db.get(result.id).get('data.entities.saved.components.script.scripts.ctAnimVariants.attributes.faceCamera')).toBeUndefined();
+    }
+  }
+});
+test('生成 Template 等待期间图、动画或实体映射被替换，不得误报验证成功或删除已提交资源',async()=>{
+  for(const modify of [
+    f=>f.db.delete(21),
+    f=>f.db.delete(6),
+    f=>f.db.set(8,f.observer({...f.db.get(8).data})),
+    f=>f.db.get(21).data.data.states[5].speed=2,
+    (f,root)=>root.data.template_ent_ids.other='saved',
+    (f,root)=>f.tree.get(Object.keys(root.data.template_ent_ids)[0]).data.parent='different'
+  ]){
+    const f=fixture(),create=f.assets.createTemplate;
+    f.assets.createTemplate=async o=>{const t=await create(o);modify(f,o.entity);return t;};
+    await expect(f.run()).rejects.toThrow(/变化|关联|引用/);
+    expect(f.db.has(22)).toBe(true);
+    expect(f.log).not.toContain('select');
+  }
+});
+
+test('保留目录大小写变化或修复来源移走时不将副本作为原片候选',()=>{
+  const extra=[
+    asset(73,'folder','ctanimationfix',[1,2]),asset(74,'animation','walk',[1,2,73]),
+    asset(75,'folder','CTAnimationFix',[1,2]),
+    asset(76,'scene','CTAnimationFix_6_123456789abc.glb',[99]),
+    {...asset(77,'animation','clip',[1,2,75]),source:76,propFor:[3]}
+  ];
+  const c=catalog([...inventory,...extra],1);
+  expect(c.clips.some(a=>a.id===74)).toBe(false);
+  expect(c.propClips).toHaveLength(0);
+  expect(()=>catalog([...inventory,...extra],73)).toThrow('原始角色');
+});
+
 async function normalFixture(){
   const f=fixture(),{db,observer,assets,state,runtime,api}=f;
   const files=new Map([[3,morphGlb()]]);
@@ -332,6 +387,45 @@ test('创建实体前失败，仅清理本次创建的状态机',async()=>{
   expect(f.db.has(12)).toBe(true);
 });
 
+test('异步检查期间输出目录或模型版本变化时停止，避免换目录和错绑',async()=>{
+  for(const edit of ['folder','model']){
+    const f=fixture();
+    const create=f.assets.createFolder;
+    f.assets.createFolder=async params=>{
+      const folder=await create(params);
+      if(edit==='folder')f.db.set(2,f.observer({...f.db.get(2).data,name:'Renamed'}));
+      else f.db.set(3,f.observer({...f.db.get(3).data,file:{hash:'replaced'}}));
+      return folder;
+    };
+    await expect(f.run()).rejects.toThrow('变化');
+    expect(f.log).toEqual(['folder']);
+  }
+});
+test('新建状态机返回已存在的 ID 时拒绝继续或删除原件',async()=>{
+  const f=fixture(),existing=f.db.get(12);
+  f.assets.createAnimStateGraph=async()=>existing;
+  await expect(f.run()).rejects.toThrow('新的状态机 ID');
+  expect(f.db.get(12)).toBe(existing);
+  expect(f.log).toEqual(['folder']);
+});
+test('创建中途出现模板抢占名称或引用新状态机，不继续创建，也不删除已被引用的资源',async()=>{
+  const f=fixture(),create=f.entities.create;
+  f.entities.create=data=>{
+    const entry=create(data);
+    f.db.set(90,f.observer({...asset(90,'template',f.state.name,[1,20]),
+      data:{entities:{m:{components:{anim:{stateGraphAsset:21}}}}}}));
+    return entry;
+  };
+  f.entities.delete=async list=>{for(const item of list){
+    f.tree.delete(item.get('resource_id'));
+    for(const id of item.get('children'))f.tree.delete(id);
+  }};
+  await expect(f.run()).rejects.toThrow('刷新冲突');
+  expect(f.db.get(21).get('type')).toBe('animstategraph');
+  expect(f.db.has(90)).toBe(true);
+  expect(f.log).not.toContain('template');
+});
+
 test('生成前复查，缺脚本时自动安装一次，后续复用',async()=>{
   const f=fixture(),call=f.editor.call,createFolder=f.assets.createFolder;
   let registered,created=0;
@@ -341,17 +435,22 @@ test('生成前复查，缺脚本时自动安装一次，后续复用',async()=>
     return call(k,name,...args);
   };
   f.assets.createFolder=async o=>{
+    if(o.name==='Tools'){
+      expect(o.folder).toBe(f.db.get(90));
+      const folder=f.observer(asset(92,'folder','Tools',[90]));
+      f.db.set(92,folder);return folder;
+    }
     if(o.name!=='Scripts')return createFolder(o);
     expect(o.folder).toBeNull();
     const folder=f.observer(asset(90,'folder','Scripts',[]));
     f.db.set(90,folder);return folder;
   };
   f.assets.createScript=async ({filename,text,folder,preload})=>{
-    expect([filename,folder.get('id'),preload]).toEqual(['ctAnimVariants.js',90,true]);
+    expect([filename,folder.get('id'),preload]).toEqual(['ctAnimVariants.js',92,true]);
     expect(text).toContain("pc.createScript('ctAnimVariants')");
     created++;
     const attributes=controlAttrs;
-    const file=f.observer({...asset(91,'script',filename,[90]),file:{hash:'ok'},data:{scripts:{}}});
+    const file=f.observer({...asset(91,'script',filename,[90,92]),file:{hash:'ok'},data:{scripts:{}}});
     f.db.set(91,file);return file;
   };
   f.state.confirmed=false;

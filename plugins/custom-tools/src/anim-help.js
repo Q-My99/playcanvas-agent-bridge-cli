@@ -6,7 +6,8 @@ const guides={
   overrideEnabled:[
     ['先选时机','走路、等游客、到达点位等选「导航动作」。收到指定动作名时选「动作点播」。'],
     ['再选动画','选「待机（整组）」每次换一段。选「待机 2」就只播这一段。'],
-    ['关闭后','沿用角色原来的动作。语音联动和手动试播仍可用。']
+    ['面向相机','开启后，接管站定动作时角色只水平转向相机。行走和跑步时保持移动方向。'],
+    ['关闭接管','沿用角色原来的动作。语音联动和手动试播仍可用。']
   ],
   receiveStart:[
     ['怎么选','勾选要换的环节，再选要播放的动画。其余环节沿用原动作。'],
@@ -38,7 +39,8 @@ const guides={
 
 export function sectionSummary(key,attrs) {
   switch(key) {
-    case 'overrideEnabled':return attrs.overrideEnabled?(attrs.randomize?'随机轮换':'顺序轮换'):'沿用原助手';
+    case 'overrideEnabled':return attrs.overrideEnabled?
+      (attrs.randomize?'随机轮换':'顺序轮换')+(attrs.faceCamera?' · 面向相机':''):'沿用原助手';
     case 'receiveStart': {
       const count=Object.keys(NAV).filter(k=>attrs['receive'+navSuffix(k)]!==false).length;
       return '已自选 '+count+' / '+Object.keys(NAV).length;

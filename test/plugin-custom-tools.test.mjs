@@ -47,6 +47,14 @@ test("custom-tools installs offline, pairs Launch with its Editor, and removes b
   assert.equal(info.state, "active");
   assert.equal(info.source.type, "official");
   assert.equal(info.version, entry.version);
+  const pkg = JSON.parse(await readFile(join(info.path, "package.json"), "utf8"));
+  assert.equal(pkg.version, info.version);
+  const readme = await readFile(join(info.path, "README.md"), "utf8");
+  assert.equal(readme.split(/\r?\n/, 1)[0], `# Custom Tools ${info.version}`);
+  for (const guide of ["USAGE.md", "AGENTS.md"]) {
+    assert.ok(readme.includes(`](./${guide})`), `missing link to ${guide}`);
+    assert.ok((await readFile(join(info.path, guide), "utf8")).trim(), `empty ${guide}`);
+  }
   assert.deepEqual(info.runtimes, { editor: true, launch: true, node: true });
   assert.equal(existsSync(join(info.path, "node_modules")), false);
   const code = await readFile(join(info.path, "page/editor.js"), "utf8");

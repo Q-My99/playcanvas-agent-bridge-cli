@@ -6,6 +6,8 @@ const config={project:{id:91001,name:'其他工程'},scene:{id:177376}};
 window.config=config;
 const observer=data=>({get:key=>key.split('.').reduce((o,k)=>o?.[k],data), data});
 const db=new Map(), tree=new Map(),drops=new Map(), log=[];
+const moves=[],dependencyFiles=new Map();
+const inside=parent=>parent?[...parent.get('path'),parent.get('id')]:[];
 function entry(id,type,name,path=[],data={}) {
   const a=observer({id,type,name,path,data});db.set(id,a);return a;
 }
@@ -30,30 +32,38 @@ const globals={
   realtime:{scenes:{current:{id:91002,loaded:true,uniqueId:'live',data:{name:'当前场景',entities:{root:{parent:null}}}}}},
   assets:{list:()=>[...db.values()],get:id=>db.get(id),
     createFolder:async x=>{
+      if(x.name==='Tools'||x.name==='Backups'){
+        const [id,parentId]=x.name==='Tools'?[760,10]:[761,760];
+        if(db.has(id)||x.folder!==db.get(parentId)||!x.folder)throw Error('工具目录的父级不正确或重复新建 '+x.name);
+        return entry(id,'folder',x.name,inside(x.folder));
+      }
       if(x.folder!==folder||x.name!=='template'||db.has(20))throw Error('输出目录不正确');
       return entry(20,'folder',x.name,[1]);
     },
     createScript:async o=>{
+      if(!o.folder||o.folder!==db.get(760))throw Error('工具脚本必须创建在 Scripts/Tools 下');
+      const addScript=(id,scripts)=>{
+        const asset=entry(id,'script',o.filename,inside(o.folder),{scripts});
+        asset.data.file={filename:o.filename,hash:'test'+id};
+        asset.data.preload=o.preload;
+        dependencyFiles.set(id,o.text);
+        return asset;
+      };
       if(o.filename==='ctAnimVariants.js' && o.text.includes("pc.createScript('ctAnimVariants')")) {
         const attributes=Object.fromEntries([...o.text.matchAll(/CtAnimVariants\.attributes\.add\('[^']+',(\{.*\})\);/g)].map(m=>{const a=JSON.parse(m[1]);return [a.name,a];}));
         if(variants)throw Error('不应重复创建动画控制脚本');
-        variants=entry(15,'script',o.filename,[10],{scripts:{ctAnimVariants:{attributes}}});
-        const get=variants.get;variants.get=k=>k==='file.hash'?'test':get(k);return variants;
+        return variants=addScript(15,{ctAnimVariants:{attributes}});
       }
       if (o.filename==='ctExplainOnSpeech.js' && o.text.includes("pc.createScript('ctExplainOnSpeech')")) {
-        explain=entry(14,'script',o.filename,[10],{scripts:{ctExplainOnSpeech:{attributes:{slotName:{type:'string'},releaseDelay:{type:'number'}}}}});
-        const get=explain.get;explain.get=k=>k==='file.hash'?'test':get(k);return explain;
+        return explain=addScript(14,{ctExplainOnSpeech:{attributes:{slotName:{type:'string'},releaseDelay:{type:'number'}}}});
       }
       if (o.filename==='BlinkEyes.js' && o.text.includes("pc.createScript('blinkEyes')")) {
         if(!o.text.includes('this.entity.tween')||!o.text.includes('startTakling')||!o.text.includes('stopTakling'))
           throw Error('眨眼脚本没有使用标准工程版本');
-        blink=entry(13,'script',o.filename,[10],{scripts:{blinkEyes:{attributes:{leftEyeMorphName:{type:'string'},rightEyeMorphName:{type:'string'},blinkDuration:{type:'number'},blinkLoop:{type:'number'},blinkDelay:{type:'number'}}}}});
-        const get=blink.get;blink.get=k=>k==='file.hash'?'test':get(k);return blink;
+        return blink=addScript(13,{blinkEyes:{attributes:{leftEyeMorphName:{type:'string'},rightEyeMorphName:{type:'string'},blinkDuration:{type:'number'},blinkLoop:{type:'number'},blinkDelay:{type:'number'}}}});
       }
-      if(o.folder.get('id')!==10||!o.text.includes("pc.createScript('ctMouthDriver')"))throw Error('驱动源码未内嵌');
-      driver=entry(12,'script',o.filename,[10],{scripts:{ctMouthDriver:{attributes:{profileV1:{type:'string'},mouthDriveMode:{type:'string'}}}}});
-      const get=driver.get;driver.get=k=>k==='file.hash'?'test':get(k);
-      return driver;
+      if(!o.text.includes("pc.createScript('ctMouthDriver')"))throw Error('驱动源码未内嵌');
+      return driver=addScript(12,{ctMouthDriver:{attributes:{profileV1:{type:'string'},mouthDriveMode:{type:'string'}}}});
     },
     createAnimStateGraph:async x=>{log.push(x.name);return entry(21,'animstategraph',x.name,[1,2],x.data);},
     createTemplate:async x=>{
@@ -77,6 +87,7 @@ const globals={
   entities:{root:observer({resource_id:'root'}),list:()=>[...tree.values()],get:id=>tree.get(id),create:data=>{
     if(data.parent!==globals.entities.root)throw Error('未绑定到实时场景根节点');
     data.parent=data.parent.get('resource_id');
+    for(const child of data.children)child.parent=data.resource_id;
     for(const o of [data,...data.children])tree.set(o.resource_id,observer(o));
     return tree.get(data.resource_id);
   }},
@@ -95,15 +106,27 @@ for (const id of [3,5,22]) {
   panel._gridIndex[id]={dom,selected:true};
 }
 const inspectRoot=document.createElement('aside');document.body.append(inspectRoot);
+let linkedScene;
 const editor={api:{globals},call:(key,o,callback)=>{
-  if(key==='scenes:list')return o([{id:91002,name:'当前场景'}]);
+  if(key==='scenes:list')return o([{id:91002,name:'当前场景'},...(linkedScene?[{id:91003,name:'TestScene'}]:[])]);
+  if(key==='scenes:get')return callback(null,linkedScene);
   if(key==='layout.attributes')return {dom:inspectRoot};
   if(key==='layout.assets')return panel;
   if(key==='assets:panel:currentFolder')panel.currentFolder=o;
+  if(key==='assets:fs:move'){
+    if(callback&&(callback.get('type')!=='folder'||db.get(callback.get('id'))!==callback))return '无法确认目标文件夹';
+    for(const asset of o){
+      if(db.get(asset.get('id'))!==asset)return '资源已丢失';
+      asset.data.path=inside(callback);
+      moves.push(asset.get('id'));
+    }
+    return null;
+  }
   if(key==='layout.viewport')return {dom:document.querySelector('main')};
   if(key==='layout.toolbar.scene')return {dom:{innerText:'测试场景'}};
   if(key==='drop:target'){drops.set(o.ref,o);return {destroy:()=>drops.delete(o.ref)};}
   if(key==='scripts:parse')return callback(null,{});
+  if(key==='assets:scripts:assetByScript' && o==='ctHumanTest')return db.get(77);
   if(key==='assets:scripts:assetByScript')return o==='ctAnimVariants'?variants:o==='ctMouthDriver'?driver:o==='blinkEyes'?blink:o==='ctExplainOnSpeech'?explain:core;
   return true;
 }};
@@ -114,10 +137,32 @@ const runtimeApp={assets:{get:id=>id===4?{type:'model',resource:{morphInstances:
   {type:'animation',resource:{duration:1,inputs:[{data:[0,.5,1]}],outputs:[{data:[0,id===8?.8:0,0]}],
     curves:[{paths:[{entityPath:['head'],propertyPath:['weight.0']}],input:0,output:0,interpolation:1}]}}
 }};
+// A custom clip outside the mapped rows toggles this prop. Only explicit
+// repair is allowed to write a copy, even if an issue has been selected.
+const accessory={name:'Gift',children:[],getLocalScale:()=>({x:0,y:0,z:0})};
+const getResource=runtimeApp.assets.get;
+runtimeApp.assets.get=id=>{
+  const a=getResource(id),r=a.resource;
+  if(id===3){
+    r.graph={name:'Rig',children:[accessory]};
+    r.meshInstances.push({node:accessory});
+  }else if(a.type==='animation' && id>=5 && id<=9){
+    const path=id===5||id===9?['Rig','Gift']:['Rig'];
+    const scale=id===9?[0,1,0]:id===5?[0,0,0]:[1,1,1];
+    r.outputs.push({data:scale.flatMap(v=>[v,v,v])});
+    r.curves.push({input:0,output:1,interpolation:1,paths:[{component:'graph',entityPath:path,propertyPath:['localScale']}]});
+  }
+  return a;
+};
+for(let id=5;id<=9;id++)db.get(id).data.file={filename:'clip.glb',hash:'clip'+id};
 const originalFetch=window.fetch;
 window.fetch=(url,...args)=>{
   if(typeof url==='string'&&url.startsWith('/api/assets/')){
     const id=Number(url.split('/')[3]);
+    if(id===77&&args[0]?.method==='PUT')return args[0].body.get('file').text().then(text=>{
+      dependencyFiles.set(id,text);db.get(id).data.file.hash='updated-lab';return new Response('{}');
+    });
+    if(dependencyFiles.has(id))return Promise.resolve(new Response(dependencyFiles.get(id)));
     const names=Object.keys(db.get(id)?.get('data.scripts')||{});
     return Promise.resolve(new Response(names.map(n=>'pc.createScript("'+n+'");').join(' ')+' // '+id));
   }
@@ -130,31 +175,144 @@ bundle.onload=async()=>{
   const check=(ok,msg)=>{if(!ok) throw Error(msg);};
   try{
     const $=k=>document.querySelector('[data-ui="'+k+'"]');
-    const current=()=>document.querySelector('[data-tab][aria-selected="true"]')?.dataset.tab;
+    const current=()=>$('panel').querySelector('[data-tab][aria-selected="true"]')?.dataset.tab;
     const tab=id=>{
-      document.querySelector('[data-tab="'+id+'"]').click();
-      check(current()===id && document.querySelectorAll('[data-pane]:not([hidden])').length===1,'分区切换异常 '+id);
+      $('panel').querySelector('[data-tab="'+id+'"]').click();
+      check(current()===id && $('panel').querySelectorAll('[data-pane]:not([hidden])').length===1,'分区切换异常 '+id);
     };
+    const widths=[1011,760,680,480,360];
+    const tool=id=>$('depPanel').querySelector('[data-dep-tool="'+id+'"]');
+    const activeTool=()=>$('depPanel').querySelector('[data-dep-tool][aria-pressed=true]')?.dataset.depTool;
+    const settleDeps=async()=>{
+      for(let i=0;i<100;i++){
+        await new Promise(done=>setTimeout(done,20));
+        if(!$('depBody').inert&&!$('depNote').textContent.includes('检测中'))return;
+      }
+      throw Error('工程依赖检测未结束 · '+$('depNote').textContent);
+    };
+    const selectTool=async id=>{
+      tool(id).click();await settleDeps();
+      check(activeTool()===id && $('depPanel').querySelectorAll('[data-dep-tool][aria-pressed=true]').length===1,
+        '依赖工具切换异常 '+id);
+    };
+    check($('menu').querySelector('button')===$('projectCheck') && $('projectCheck').textContent.includes('工程依赖注入'),
+      '工程依赖注入没有放到 Custom 菜单第一项');
+    check($('testScene').textContent==='构建数字人测试场景'&&tool('test').textContent.includes('构建数字人测试场景')&&
+      $('retryTest').textContent==='重新构建数字人测试场景','数字人测试入口命名不一致');
+    check($('panel').querySelectorAll('[data-tab]').length===4 && !$('panel').querySelector('[data-tab=dependencies]') &&
+      !$('panel').contains($('depPanel')) && $('depPanel').contains($('depContent')),'工程依赖应为独立窗口');
     globals.selection.set([folder,db.get(3)]);
     $('toggle').click();await $('testScene').onclick();
     const notice=$('buildNotice'),viewport=document.querySelector('main');
     check(notice.dataset.state==='error' && notice.offsetWidth>280 && notice.offsetHeight<120,'测试通知被工具栏按钮挤窄');
+    check($('buildFix').hidden,'非脚本错误不应显示升级按钮');
     viewport.style.width='246px';
     check(notice.offsetWidth>210 && notice.getBoundingClientRect().right<=viewport.getBoundingClientRect().right,'测试通知超出视口');
     viewport.style.width='';
     $('dismissBuild').click();check(notice.hidden,'测试通知无法关闭');
+    const oldLab=entry(77,'script','ctHumanTest.js',[10],{scripts:{ctHumanTest:{attributes:{
+      preferred:{type:'entity'},audioSources:{type:'json',array:true}
+    }}}});
+    oldLab.data.file={hash:'previous-lab'};
+    globals.selection.set([]);
+    $('toggle').click();await $('testScene').onclick();
+    check(!$('buildFix').hidden && $('buildTitle').textContent.includes('更新测试台') &&
+      $('buildFix').offsetWidth>70,'测试台版本不同时缺少可见的处理按钮');
+    $('buildFix').click();
+    await settleDeps();
+    const labCard=()=>$('depUpdates').querySelector('[data-update="ctHumanTest"]');
+    const labBadge=()=>tool('test').querySelector('.ct-count');
+    check(notice.hidden && !$('depPanel').hidden && $('panel').hidden && activeTool()==='test' &&
+      labCard()?.textContent.includes('构建前需更新') && !$('depUpdates').hidden,'未定位到免选角色的更新提示');
+    check(!labBadge().hidden && Number(labBadge().textContent)>0,'测试工具未显示更新数量');
+    check($('depUpdates').getBoundingClientRect().top<$('depSummary').getBoundingClientRect().top &&
+      !$('depList').querySelector('[data-script="ctHumanTest"] summary').textContent.includes('可用'),'旧测试台仍误报可用');
+    labCard().querySelector('button').click();
+    check(!$('depReview').hidden && $('depReview').textContent.includes('#77') && !log.length,'更新入口必须先核对脚本 ID');
+    $('depReview').querySelector('button').click();
+    check($('depReview').hidden && $('depRetry').hidden && !log.length,'取消更新不应写入或允许重试');
+    globals.assets.createText=async({name,text,preload,folder:parent})=>{
+      if(!parent||parent!==db.get(761))throw Error('备份必须创建在 Scripts/Tools/Backups 下');
+      const backup=entry(78,'text',name,inside(parent));backup.data.preload=preload;backup.data.file={hash:'backup'};
+      dependencyFiles.set(78,text);return backup;
+    };
+    labCard().querySelector('button').click();
+    $('depReview').querySelectorAll('button')[1].click();
+    for(let i=0;i<100&&$('depRetry').hidden;i++)await new Promise(done=>setTimeout(done,20));
+    check(!$('depRetry').hidden && $('depUpdates').hidden && dependencyFiles.get(78)?.includes('ctHumanTest') &&
+      dependencyFiles.get(77)?.includes('actionFaceCamera'),'升级后未恢复测试入口 · '+$('depNote').textContent);
+    check(db.get(78).get('path').join('/')==='10/760/761' && db.get(78).get('preload')===false,'备份路径或预加载设置不正确');
+    check(db.get(77)===oldLab && oldLab.get('path').join('/')==='10/760','升级未将已有的测试台脚本原位归类');
+    globals.selection.set([folder,db.get(3)]);
+    $('retryTest').click();await new Promise(done=>setTimeout(done,40));
+    check($('depPanel').hidden&&$('panel').hidden&&!notice.hidden&&$('buildFix').hidden&&notice.dataset.state==='error','重试后残留旧版提示');
+    $('dismissBuild').click();
+    // A recognized legacy test bench and a missing shared script are two
+    // changes across three tools. Opening or cancelling a review is read-only.
+    const legacyLabHash='3152b68c917b85ca42372fdd03b4ebc4';
+    dependencyFiles.clear();db.delete(78);oldLab.data.file.hash=legacyLabHash;
     globals.selection.set([folder]);
-    $('toggle').click();$('open').click();
-    check($('panel').dataset.stage==='empty' && $('chosen').getClientRects().length,'空白拖入页未显示');
-    $('projectCheck').click();
-    await new Promise(done=>setTimeout(done,50));
-    check(current()==='dependencies' && !variants && !driver && !blink,'独立环境检测应当只读');
+    $('toggle').click();$('projectCheck').click();await settleDeps();
+    check(!$('depPanel').hidden && $('panel').hidden && activeTool()==='generate' && !variants && !driver && !blink,
+      '独立依赖窗口应默认只读检查角色生成');
+    check($('depPanel').querySelectorAll('[data-dep-tool]').length===3 &&
+      ['generate','tune','test'].every(id=>tool(id)?.querySelector('.ct-count')),'依赖工具及数量提示缺失');
+    for(const [id,menu] of [['generate','open'],['tune','tune'],['test','testScene']])
+      check(tool(id).textContent.includes($(menu).textContent.trim()),'依赖分区与菜单工具名称不一致 '+id);
+    check(!labBadge().hidden && Number(labBadge().textContent)>0,'未进入测试工具时应能看见旧版提示数量');
+    const all=$('depAll'),batchInfo=$('depAllInfo'),review=$('depReview');
+    check(!all.disabled && all.textContent.includes('一键注入全部更新') && batchInfo.textContent.trim(),
+      '缺少跨工具更新入口或状态说明');
+    all.click();
+    check(!review.hidden && review.textContent.includes('ctHumanTest') && review.textContent.includes('#77') &&
+      review.textContent.includes('ctAnimVariants'),'从角色生成页未能核对所有工具的脚本');
+    review.querySelector('button').click();await settleDeps();
+    check(review.hidden && !variants && !db.has(78) && oldLab.get('file.hash')===legacyLabHash &&
+      !dependencyFiles.size,'取消全部更新发生了写入');
+    for(const width of widths){
+      viewport.style.width=width+'px';
+      await new Promise(done=>setTimeout(done,60));
+      for(const id of ['generate','tune','test']){
+        await selectTool(id);
+        check($('depPanel').clientWidth>0 && $('depPanel').scrollWidth<=$('depPanel').clientWidth+1 &&
+          $('depContent').clientWidth>0 && $('depContent').scrollWidth<=$('depContent').clientWidth+1,
+          '工程依赖窗口横向溢出 '+id+' @'+width);
+        const area=$('depPanel').getBoundingClientRect(),action=all.getBoundingClientRect();
+        check(!all.disabled && all.textContent.includes('2') && action.width>0 && action.left>=area.left-1 &&
+          action.right<=area.right+1 && all.scrollWidth<=all.clientWidth+1,
+          '全部更新按钮被截断或跨工具重复计数 '+id+' @'+width+' '+all.textContent);
+        const labEntry=$('depList').querySelector('[data-script="ctHumanTest"]');
+        check(id==='test'?labEntry&&labCard()?.textContent.includes('构建前需更新'):!labEntry&&!labCard(),
+          '测试台依赖或提示跨工具显示 '+id);
+        if(id==='tune')check($('depList').querySelector('[data-script="ctAnimVariants"]'),'微调工具缺少动画控制脚本');
+      }
+    }
+    viewport.style.width='';
+    labCard().querySelector('button').click();
+    check(!$('depReview').hidden,'第二次更新核对未打开');
+    await selectTool('generate');
+    check($('depReview').hidden && !log.length,'切换工具未清除上个工具的核对内容或意外写入');
+    await selectTool('tune');
+    all.click();
+    check(!review.hidden && !variants && !db.has(78),'批量更新确认前已写入');
+    review.querySelectorAll('button')[1].click();await settleDeps();
+    check(activeTool()==='tune' && all.disabled && labBadge().hidden && db.get(77)===oldLab &&
+      dependencyFiles.get(77)?.includes('actionFaceCamera') && dependencyFiles.get(78)?.includes('ctHumanTest') &&
+      db.get(15)===variants && variants?.get('data.scripts.ctAnimVariants.attributes.faceCamera')?.type==='boolean' &&
+      !driver && !blink && !explain,'批量注入未完成或误装可选组件 · '+$('depNote').textContent);
+    const settledSize=db.size;
+    $('depRescan').click();await settleDeps();
+    check(all.disabled && db.size===settledSize && !log.length,'重复检测又产生了批量更新或重复脚本');
+    // Reset the mock project for the separate generation and duplicate tests.
+    dependencyFiles.clear();db.delete(78);db.delete(15);variants=undefined;oldLab.data.file.hash='old-lab-again';
+    await selectTool('generate');
     const mockEyes={leftEyeMorphName:{type:'string'},rightEyeMorphName:{type:'string'},blinkLoop:{type:'number'},blinkDuration:{type:'number'},blinkDelay:{type:'number',default:4}};
     for(const id of [71,72]){
       const a=entry(id,'script',id===71?'BlinkEyes.js':'PrivateEyes.js',[10],{scripts:{blinkEyes:{attributes:{...mockEyes,blinkDelay:{type:'number',default:id===71?.1:4}}}}});
       a.data.file={hash:String(id)};
     }
-    $('depRescan').click();await new Promise(done=>setTimeout(done,110));
+    $('depRescan').click();await settleDeps();
+    check(!all.disabled && all.textContent.includes('1'),'未识别的测试台或重复注册不应计入自动更新');
     check($('depSummary').textContent.includes('1 组重复注册') && $('depList').textContent.includes('blinkDelay'),'跨目录注册冲突没有列出差异');
     const keep=[...$('depList').querySelectorAll('button')].find(b=>b.textContent.includes('保留此版'));
     check(keep,'缺少保留版本按钮 '+$('depList').textContent.slice(0,560));keep.click();
@@ -162,9 +320,20 @@ bundle.onload=async()=>{
     $('depReview').querySelector('button').click();
     check($('depReview').hidden && !log.length,'取消隔离时发生写入');
     db.delete(71);db.delete(72);
-
+    $('depClose').click();
+    check($('depPanel').hidden && $('panel').hidden,'关闭独立检查不应打开角色配置');
+    $('toggle').click();$('open').click();
+    check($('panel').dataset.stage==='empty' && $('chosen').getClientRects().length,'空白拖入页未显示');
     $('chosen').click();
     await new Promise(done=>setTimeout(done,80));
+    $('projectCheck').click();await settleDeps();
+    check(!$('depPanel').hidden && $('panel').hidden,'从配置页切换到独立窗口时未保留原页');
+    await selectTool('test');
+    check(labCard()?.textContent.includes('不会阻止生成数字人'),'未说明测试台对生成的影响');
+    db.delete(77);$('depRescan').click();await settleDeps();
+    check($('depUpdates').hidden && !labCard() && !labBadge().hidden,'重新检测后旧提示残留或缺失项未计数');
+    $('depClose').click();
+    check($('depPanel').hidden && !$('panel').hidden,'返回角色配置草稿失败');
     check($('name').value==='MaoDuoLi','默认拼音不符');
     check(!db.has(20)&&$('output').textContent.includes('/template/MaoDuoLi'),'预检写入资源或目录异常');
     check($('scene').textContent.includes('91002')&&$('instancePath').textContent.includes('当前场景 / Root / 猫多哩'),'没有读取实时场景');
@@ -224,6 +393,10 @@ bundle.onload=async()=>{
     check($('generate').disabled && driver,'未验证宿主却已允许生成');
     $('hostReady').click();
     tab('motion');
+    const motion=$('motionTable').closest('[data-pane]');
+    check(motion.querySelector('.ct-heading').nextElementSibling===$('motionTable') &&
+      motion.lastElementChild.contains($('blend')) && motion.lastElementChild.contains($('pairs')),'动画表没有置顶或过渡设置未放在末尾');
+    $('allPairs').closest('details').open=true;
     $('blend').value='0.14';$('blend').dispatchEvent(new Event('input'));
     $('allPairs').click();$('allPairs').click();
     check($('pairs').children.length===12 && $('pairs').querySelector('input').value==='0.14','四段动作需有 12 条过渡');
@@ -237,11 +410,15 @@ bundle.onload=async()=>{
     $('convert').click();
     check($('name').value==='MaoDuoLi11','拼音修正失败');
     const layout=[];
-    for(const width of [1011,760,680,480,360]){
+    for(const width of widths){
       document.querySelector('main').style.width=width+'px';
       await new Promise(done=>setTimeout(done,60));
-      for(const id of ['person','voice','motion','dependencies','output']){
+      for(const id of ['person','voice','motion','output']){
         tab(id);
+        if(id==='motion'){
+          const order=['motionTable','add','variantMode','propScan','blend','allPairs'].map(key=>$(key).getBoundingClientRect().top);
+          check(order.every((y,i)=>!i||y>order[i-1]),'动画操作顺序不正确 @'+width);
+        }
         check($('form').scrollWidth<=$('form').clientWidth+1,'横向溢出 '+id+' @'+width);
         check($('folder').getClientRects().length,'资源目录被隐藏');
       }
@@ -249,7 +426,23 @@ bundle.onload=async()=>{
     }
     check(override.value==='animation' && $('confirm').checked && $('name').value==='MaoDuoLi11','切换分区丢失配置');
     tab('motion');
+    $('projectCheck').click();await settleDeps();
+    await selectTool('tune');$('depClose').click();
+    check($('depPanel').hidden&&!$('panel').hidden&&current()==='motion'&&$('name').value==='MaoDuoLi11'&&
+      $('confirm').checked&&$('rows').children[2].querySelector('.strategy').value==='animation'&&
+      $('pairs').children.length===12&&$('pairs').querySelector('input').value==='0'&&$('blend').value==='0.2',
+      '工程依赖窗口关闭后没有恢复原先的动作草稿、口型或过渡');
     check(!$('generate').disabled,$('status').textContent);
+    const optional=$('propItems').querySelectorAll('input');
+    check(optional.length===3 && $('propCopy').disabled && [...optional].every(i=>!i.checked),'道具检查未按默认只读方式展示三项风险');
+    const priorRows=[...$('rows').children].map(r=>r.children[1].value).join();
+    optional[0].click();
+    check(!$('propCopy').disabled && !$('generate').disabled && !log.length,'勾选道具不应触发写入或阻止生成');
+    $('propScan').click();
+    check(!$('generate').disabled,'重新检测不应阻止生成');
+    await new Promise(done=>setTimeout(done,60));
+    check($('propCopy').disabled && priorRows===[...$('rows').children].map(r=>r.children[1].value).join(),'检测后选择或动画绑定没有正确复位');
+    $('propItems').querySelector('input').click();
     db.delete(12);driver=undefined;db.delete(13);blink=undefined;
     $('generate').click();
     await new Promise(done=>setTimeout(done,220));
@@ -277,24 +470,52 @@ bundle.onload=async()=>{
       }
       check(!$('generate').disabled,$('report').textContent);
       $('generate').click();
+      if(action==='remove')await new Promise(done=>setTimeout(done,50));
       check(!$('review').hidden && $('reviewText').textContent.includes('#22'),'缺少资源核对');
       $('cancel').click();
       check(current()==='output','退回冲突列表失败');
       check($('review').hidden && log.length===2,'取消时意外写入');
     }
+    linkedScene={entities:{role:{name:'角色',template_id:22},body:{name:'Model',components:{anim:{stateGraphAsset:21}}}}};
+    $('generate').click();await new Promise(done=>setTimeout(done,50));
+    const blocked=$('conflicts').querySelector('.ct-removal-note');
+    check($('review').hidden && blocked?.textContent.includes('TestScene') &&
+      blocked.textContent.includes('模板 #22') && blocked.textContent.includes('状态机 #21'),'删除预检未列出场景和具体引用');
+    check($('conflicts').querySelectorAll('[data-action=remove][aria-pressed=true]').length===2 &&
+      !$('generate').disabled && $('generate').textContent==='重新核对引用','删除失败后丢失选择或无法重查');
+    const duringReview=linkedScene;linkedScene=null;
+    $('generate').click();await new Promise(done=>setTimeout(done,50));
+    check(!$('review').hidden && $('generate').textContent==='确认删除并生成','解除引用后重查应重新确认');
+    linkedScene=duringReview;
+    $('generate').click();await new Promise(done=>setTimeout(done,120));
+    check($('review').hidden && $('conflicts').querySelector('.ct-removal-note')?.textContent.includes('TestScene') &&
+      !$('generate').disabled && $('generate').textContent==='重新核对引用' && log.length===2,
+      '核对期间新增的引用没有在写入前被拦截 · '+$('report').textContent);
+    $('conflicts').querySelector('.ct-removal-note button').click();
+    check(!$('conflicts').querySelector('.ct-removal-note') &&
+      $('conflicts').querySelectorAll('[data-action=backup][aria-pressed=true]').length===2 &&
+      !$('generate').disabled && $('generate').textContent==='核对并生成','不能切换为保留旧副本');
+    $('generate').click();
+    check(!$('review').hidden && $('reviewText').textContent.includes('先另存') && log.length===2,'切换备份必须重新核对，不得直接写入');
+    $('cancel').click();linkedScene=null;
     tab('motion');
     entry(41,'animation','idle_2',[1,2]);entry(42,'animation','idle_1',[1,2]);
     $('rescan').click();await new Promise(done=>setTimeout(done,100));
     check($('variantHint').textContent.includes('待机 × 3') && $('installVariants').hidden,'未自动开启事件覆盖');
     check($('rows').children[2].firstChild.textContent==='待机 1idle_1','变体排序错误');
+    const wizardFacing=()=>$('facingFields').querySelector('[data-event-option=faceCamera]');
+    check(!wizardFacing().checked&&!wizardFacing().disabled&&$('facingFields').textContent.includes('接管动作时面向相机'),'面向相机开关默认值或位置错误');
+    wizardFacing().click();
     $('variantMode').value='off';$('variantMode').dispatchEvent(new Event('change'));
     check($('installVariants').hidden && $('navRules').hidden,'未能关闭事件覆盖');
+    check(wizardFacing().checked&&wizardFacing().disabled,'关闭接管后仍允许转向或丢失设置');
     $('variantMode').value='auto';$('variantMode').dispatchEvent(new Event('change'));
     check(variants && $('installVariants').hidden,'未解析变体脚本');
     check($('navRules').open && !$('navRules').hidden,'开启事件覆盖未展开详情');
     const control=key=>document.querySelector('[data-event-option='+key+']');
     control('receiveAssistant').click();
     check(control('listenApp').parentElement.hidden,'助手关闭后仍显示来源');
+    check(wizardFacing().checked&&!wizardFacing().disabled&&wizardFacing().getClientRects().length,'相机朝向不依赖点播分区');
     control('receiveAssistant').click();control('listenApp').click();
     check(document.querySelector('.ct-action-filter label').textContent==='入场 · start','动作筛选未将入场置顶');
     control('customEnabled').click();
@@ -309,16 +530,33 @@ bundle.onload=async()=>{
     check($('pairs').children.length===30,'六个绑定状态应有 30 条过渡');
     $('clearAuto').click();check(!$('pairs').children.length,'自动过渡未清除');
     $('addPair').click();check($('pairs').children.length===1,'无法手动添加过渡');
+    $('add').click();
+    const added=$('rows').lastElementChild;
+    check(document.activeElement===added.firstElementChild,'新增自定义动作后未聚焦名称');
+    added.firstElementChild.value='招手';
+    added.firstElementChild.dispatchEvent(new Event('input'));
+    added.children[1].value='6';added.children[1].dispatchEvent(new Event('change'));
+    await new Promise(done=>setTimeout(done,60));
+    check($('propItems').textContent.includes('招手'),'动画检查没有同步新增动作');
+    check($('navRows').querySelector('option[value="招手"]') && $('blendRows').textContent.includes('招手') &&
+      $('pairs').querySelector('option[value="招手"]') && $('allPairs').textContent.includes('42'),'新增动作未同步到播放与过渡选项');
+    added.lastElementChild.click();
+    await new Promise(done=>setTimeout(done,60));
+    check(!$('propItems').textContent.includes('招手') && !$('blendRows').textContent.includes('招手') &&
+      $('allPairs').textContent.includes('30') && $('pairs').children.length===1,'移除自定义动作后残留选项或丢失手动过渡');
     // Use isolated controls to exercise edits without touching a connected project.
     const scriptPanel=document.createElement('div'),fields={},watch=new Map();
     scriptPanel.className='script-component-inspector-script';
     const paths='components.script.scripts.ctAnimVariants.attributes.';
-    const model={graph:550,bindings:{'Base:start':{asset:12},'Base:idle':{asset:13},'Base:wave':{asset:14}},
+    // Use registered animation assets. Script IDs 12–14 cannot be played.
+    entry(552,'animation','wave',[1,2]);
+    const model={graph:550,bindings:{'Base:start':{asset:5},'Base:idle':{asset:5},'Base:wave':{asset:552}},
       get:k=>k.endsWith('stateGraphAsset')?model.graph:model.bindings,
       on:(k,cb)=>{watch.set(k,cb);return {unbind:()=>watch.delete(k)};}};
     entry(550,'animstategraph','Test Graph',[],{states:[{name:'idle'},{name:'start'}],layers:[{name:'Base',states:[0,1]}]});
     entry(551,'animstategraph','Other Graph',[],{states:[{name:'wave'}],layers:[{name:'Base',states:[0]}]});
-    for(const key of ['overrideEnabled','receiveStart','targetStart','targetWait','receiveAssistant','assistantActions','customEnabled','autoExplain']){
+    for(const key of ['overrideEnabled','receiveStart','targetStart','targetWait','targetWalk','targetRun','targetStop',
+      'targetOver','receiveAssistant','assistantActions','explainTarget','customEnabled','customTarget','autoExplain']){
       const row=document.createElement('div'),dom=document.createElement('input');
       row.append(dom);scriptPanel.append(row);
       fields[paths+key]={parent:{dom:row},dom,value:key==='targetWait'?'idle':''};
@@ -340,6 +578,17 @@ bundle.onload=async()=>{
     check($('eventSources').previousElementSibling.textContent===guide.textContent,'配置工具与 Inspector 说明不同步');
     settings.click();
     check(wait.selectedOptions[0].textContent==='待机 · idle' && wait.value==='idle' && wait.options[0].value==='start','目标初值或顺序错误');
+    // Mirror the Editor's window-level restriction on native SELECT defaults.
+    const filterMouse=e=>{
+      if(e.target.tagName==='SELECT'&&!e.target.classList.contains('selectable'))e.preventDefault();
+    };
+    window.addEventListener('mousedown',filterMouse);
+    try{
+      const menus=scriptPanel.querySelectorAll('select.custom-tools-anim-choice');
+      check(menus.length===8,'缺少导航或点播、互动下拉');
+      for(const select of menus)check(select.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true})),
+        '编辑器阻止动作下拉 '+select.dataset.target);
+    }finally{window.removeEventListener('mousedown',filterMouse);}
     wait.value='start';wait.dispatchEvent(new Event('change'));
     check(fields[paths+'targetWait'].value==='start','目标未写回原控件');
     filter.querySelector('input').click();
@@ -347,10 +596,118 @@ bundle.onload=async()=>{
     model.graph=551;watch.get('*:set')('components.anim.stateGraphAsset');
     await new Promise(done=>setTimeout(done,10));
     check(wait.options[0].value==='wave' && wait.value==='start' && wait.selectedOptions[0].disabled,'换图后未正确保留旧目标');
+    model.bindings['Base:wave'].asset=15;
+    watch.get('*:set')('components.anim.animationAssets.Base:wave.asset');
+    await new Promise(done=>setTimeout(done,10));
+    check(![...wait.options].some(option=>option.value==='wave'),'错误地允许播放脚本资源');
     scriptPanel.remove();
     await new Promise(done=>setTimeout(done,10));
     check(!watch.size&&!scriptPanel.querySelector('.custom-tools-anim-choice'),'Inspector 销毁残留');
 
+    // Reopen the existing asset, keeping the generator's separate, unsaved draft.
+    const tune=k=>document.querySelector('[data-tune="'+k+'"]');
+    const pane=document.querySelector('.ct-tune');
+    const originalRows=$('rows').children.length;
+    globals.selection.set([db.get(22)]);
+    $('tuneExisting').click();
+    check(!pane.hidden && $('panel').hidden,'动画微调没有独立打开');
+    if(tune('target').value!=='t:22')tune('use').click();
+    check(tune('target').value==='t:22'&&tune('counts').textContent.includes('12 条') &&
+      tune('save').disabled,'没有还原原始动画或过渡 '+tune('empty').textContent);
+    const section=k=>pane.querySelector('[data-section="'+k+'"]').click();
+    const cell=(a,b)=>pane.querySelector('[data-tune-cell][data-from="'+a+'"][data-to="'+b+'"]');
+    for(const width of widths){
+      viewport.style.width=width+'px';
+      await new Promise(done=>setTimeout(done,45));
+      for(const page of ['actions','rules','matrix']){
+        section(page);
+        check(pane.scrollWidth<=pane.clientWidth+1 && tune('content').scrollWidth<=tune('content').clientWidth+1,
+          '微调页横向溢出 '+page+' @'+width);
+      }
+    }
+    const dir=cell('walk','run'),reverse=cell('run','walk').value,prev=dir.value;
+    dir.value='0.31';dir.dispatchEvent(new Event('input'));
+    check(!tune('save').disabled && cell('run','walk').value===reverse,'改动单格影响了反向过渡');
+    tune('reload').click();check(!tune('review').hidden&&tune('save').textContent==='放弃修改','重新读取没有保护草稿');
+    tune('back').click();check(dir.value==='0.31','返回修改丢失过渡');
+    const gr=db.get(21),beforeGraph=JSON.stringify(gr.get('data'));
+    for(const o of [gr,db.get(22)])o.set=(path,value)=>{
+      const parts=path.split('.'),key=parts.pop();
+      parts.reduce((d,p)=>d[p],o.data)[key]=structuredClone(value);
+    };
+    tune('save').click();
+    check(!tune('review').hidden&&tune('scope').textContent.includes('#21')&&beforeGraph===JSON.stringify(gr.get('data')),
+      '保存前未正确显示影响范围 '+tune('status').textContent);
+    tune('save').click();await new Promise(done=>setTimeout(done,60));
+    check(tune('status').textContent.includes('已保存')&&cell('walk','run').value==='0.31' &&
+      cell('run','walk').value===reverse && prev!=='0.31','保存微调未能读回 '+tune('status').textContent);
+    tune('close').click();
+    check(pane.hidden&&!$('panel').hidden&&$('rows').children.length===originalRows,'关闭微调丢失原生成草稿');
+    $('close').click();$('toggle').click();$('tune').click();
+    check(!pane.hidden&&tune('target').value==='t:22','菜单未能读取选中的模板');
+    section('matrix');
+    check(cell('walk','run').value==='0.31','重开没有保留单方向秒数');
+    section('rules');
+    const tuneFacing=()=>tune('facingFields').querySelector('[data-event-option=faceCamera]');
+    check(!tuneFacing().checked&&tuneFacing().disabled,'旧角色默认不转向相机');
+    tune('enabled').click();tuneFacing().click();
+    check(tuneFacing().checked&&!tuneFacing().disabled,'微调未启用面向相机');
+    section('actions');section('rules');
+    check(tuneFacing().checked,'切换分区后漏掉面向相机选择');
+    tune('save').click();
+    check(!tune('review').hidden&&tune('changes').textContent.includes('接管动作时面向相机')&&
+      !db.get(22).get('data.entities.copy.components.script.scripts.ctAnimVariants.attributes.faceCamera'),
+      '微调应核对面向相机开关，未确认时不得写入 · '+tune('status').textContent);
+    tune('save').click();await new Promise(done=>setTimeout(done,60));
+    check(tune('status').textContent.includes('已保存')&&tuneFacing().checked&&
+      db.get(22).get('data.entities.copy.components.script.scripts.ctAnimVariants.attributes.faceCamera')===true,
+      '微调保存面向相机后未能读回 · '+tune('status').textContent);
+    tune('close').click();
+    const modelTemplate=db.get(22).get('data.entities.copy');
+    modelTemplate.parent='rootKey';
+    const previous=structuredClone(modelTemplate.components);
+    delete previous.anim.animationAssets['Base:walk'];
+    const parent=observer({name:'旧实例',resource_id:'older',parent:'root',template_id:22,template_ent_ids:{older:'rootKey',oldModel:'copy'}});
+    const child=observer({name:'Model',resource_id:'oldModel',parent:'older',components:previous});
+    tree.set('older',parent);tree.set('oldModel',child);
+    globals.selection.set([parent]);$('toggle').click();$('tune').click();
+    const restore=pane.querySelector('[data-tune-restore]');
+    check(!tune('sync').checked && !!restore && tune('save').disabled,'旧实例缺失绑定未提示或自动修改');
+    restore.click();
+    check(!previous.anim.animationAssets['Base:walk'] && !tune('save').disabled &&
+      pane.querySelector('[data-tune-row="walk"] select').value==='6','从模板补齐不应立即写入');
+    tune('close').click();tune('save').click();
+
+    // Reproduce a project with all dependencies ready, but an old directory layout.
+    const backupName='CTBackup_ctAnimVariants_15_1798722010101.txt';
+    const legacy=entry(79,'text',backupName,[10]);
+    legacy.data.preload=false;legacy.data.file={filename:backupName,hash:'test15'};
+    dependencyFiles.set(79,dependencyFiles.get(15));
+    const custom=entry(80,'script','procedureController.js',[10],{scripts:{procedureController:{attributes:{}}}});
+    custom.data.file={filename:'procedureController.js',hash:'project'};
+    const obj=variants,priorSize=db.size,priorMoves=moves.length;
+    const priorBindings=JSON.stringify(db.get(22).get('data.entities'));
+    check(obj.get('path').join('/')==='10/760','新建动画脚本未存放到 Scripts/Tools');
+    obj.data.path=[10];
+    $('toggle').click();$('projectCheck').click();await settleDeps();
+    check(activeTool()==='generate','直接打开依赖窗口应默认选择角色生成');
+    check(!$('depRepair').disabled && $('depRepair').textContent.includes('归类') &&
+      $('depOrganize').textContent.includes('待归类'),'依赖齐全时仍应提示待归类的旧文件');
+    check(moves.length===priorMoves && db.size===priorSize && obj.get('path').length===1 &&
+      legacy.get('path').length===1,'检测阶段发生了资源迁移');
+    $('depRepair').click();await settleDeps();
+    check(db.get(15)===obj && obj.get('path').join('/')==='10/760' && obj.get('preload') &&
+      db.get(79)===legacy && legacy.get('path').join('/')==='10/760/761' && !legacy.get('preload'),
+      '归类没有按原 ID 放回脚本与备份 · '+$('depNote').textContent);
+    check(moves.slice(priorMoves).sort((a,b)=>a-b).join(',')==='15,79' && db.size===priorSize &&
+      custom.get('path').join('/')==='10' && core.get('path').join('/')==='10' &&
+      JSON.stringify(db.get(22).get('data.entities'))===priorBindings,'归类误改团队库、项目脚本或模板引用');
+    $('depRescan').click();await settleDeps();
+    check($('depRepair').disabled && moves.length===priorMoves+2,'归类完成后再次扫描仍有操作');
+    await selectTool('test');
+    check($('depList').querySelector('[data-script="ctAnimVariants"]') &&
+      $('depList').querySelector('[data-script="ctHumanTest"]'),'构建工具应同时列出已安装的动画控制与测试台');
+    $('depClose').click();
     plugin.dispose();
     check(!drops.size && !document.querySelector('.custom-tools-host'),'卸载残留');
     await send({ok:true,engine:navigator.userAgent,layout,status,log,remainingDrops:drops.size});
