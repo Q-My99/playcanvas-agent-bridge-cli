@@ -14,7 +14,7 @@ CtHumanTest.attributes.add('audioSources',{
     const tag='custom-tools-human-test';
     const markup='__LAB_MARKUP__';
     const demo='__LAB_SAMPLE__';
-    const titles={start:'入场',idle:'待机',walk:'行走',run:'跑步',stop:'到达',explain:'讲解',think:'思考',listen:'倾听'};
+    const titles={start:'入场',idle:'待机',walk:'行走',run:'跑步',stop:'到达',explain:'讲解',think:'思考',listen:'倾听',bixin:'比心',huishou:'挥手'};
     const nav={start:'start',walk:'walk',run:'run',wait:'idle',stop:'stop',over:'stop'};
     const labels={start:'入场',walk:'行走',run:'跑步',wait:'等待',stop:'到达',over:'结束'};
     const tour=[['start',2],['walk',3],['run',2.4],['wait',2.5],['walk',2],['stop',2],['over',1.5]];
@@ -34,6 +34,8 @@ CtHumanTest.attributes.add('audioSources',{
         }
     }
     '__LAB_FACE__'
+    '__LAB_ACTIONS__'
+    '__LAB_CAMERA__'
     // A template dropped on Root also needs TinyAppRoot before Tiny initializes.
     const app=pc.AppBase && pc.AppBase.getApplication();
     if(app && !app._inTools)app.once('start',function(){
@@ -174,12 +176,6 @@ CtHumanTest.attributes.add('audioSources',{
         this.shadow.addComponent('render',{type:'plane',castShadows:false,receiveShadows:false});
         this.shadow.render.material=mat;this.app.root.addChild(this.shadow);
     };
-    Lab.prototype.layout=function(){
-        if(!this.cam || !this.ui)return;
-        const rect=this.ui.screen.getBoundingClientRect();
-        this.cam.camera.rect=new pc.Vec4(0,1-rect.height/innerHeight,rect.width/innerWidth,rect.height/innerHeight);
-        this.aspect=rect.width/Math.max(1,rect.height);
-    };
     Lab.prototype.choose=function(index){
         const ui=this.ui;
         if(this.role){
@@ -194,35 +190,23 @@ CtHumanTest.attributes.add('audioSources',{
         this.assistant=this.model.script.sdsAssistant;
         this.originalSpeed=this.model.anim.speed;
         this.layer=this.model.anim.baseLayer;
-        this.x=0;this.distance=0;this.facing=0;this.heading=0;
+        this.x=0;this.distance=0;this.facing=0;this.heading=0;this.driverFacing=false;
         this.role.setPosition(0,0,0);this.role.setEulerAngles(0,0,0);
-        this.height=1.8;this.center=0.9;this.floor=0;
-        this.view(false);
-        this.ready=false;this.width=0;this.bounds();this.waiting=0;this.lastState='';this.channels=null;
+        this.height=1.8;this.floor=0;this.noBounds=0;this.badBounds=false;
+        this.framing=null;
+        this.view(!ui.faceTune.closest('[data-page]').hidden);
+        this.ready=false;this.waiting=0;this.lastState='';this.channels=null;
         ui.lab.querySelector('main').inert=true;
         ui.clips.replaceChildren();ui.speed.value='1';ui.speed.oninput();
         ui.stop.disabled=true;
         this.note('等待角色资源加载…');
-    };
-    Lab.prototype.bounds=function(){
-        const list=(this.model.model||this.model.render)?.meshInstances||[];
-        let b;
-        for(const mesh of list)if(mesh.aabb){if(!b)b=mesh.aabb.clone();else b.add(mesh.aabb);}
-        if(!b||b.halfExtents.y<=.001)return;
-        this.height=b.halfExtents.y*2;
-        this.center=b.center.y;this.floor=b.center.y-b.halfExtents.y;
-        this.shadow.setLocalScale(this.height*.76,1,this.height*.39);
-        this.width=2*Math.max(b.halfExtents.x,b.halfExtents.z);
     };
     Lab.prototype.connect=function(){
         const ui=this.ui,anim=this.model.anim;
         const states=this.layer.states.filter(k=>anim.animationAssets?.['Base:'+k]?.asset && !['ANY','END','START'].includes(k));
         states.sort((a,b)=>Number(b==='start')-Number(a==='start'));
         if(!states.length)return false;
-        this.states=states;this.ready=true;this.bounds();
-        // Skinned bounds can still reflect the unposed mesh at startup.
-        // Refit once after rendering the first animated pose, never per gesture.
-        this.refit=true;
+        this.states=states;this.ready=true;
         const base=anim.stateGraph?.layers?.find(l=>l.name==='Base');
         this.looping=new Set((base?.states||[]).filter(s=>s.loop).map(s=>s.name));
         ui.lab.querySelector('main').inert=false;ui.stop.disabled=false;
@@ -263,22 +247,9 @@ CtHumanTest.attributes.add('audioSources',{
         ui.speechHint.textContent=(this.model.script.sdsLipSync?'sdsLipSync':this.model.script.ctMouthDriver?'ctMouthDriver':'助手原生播放')+
             ' · '+(mouth?'可观察 jawOpen 实时权重':'无 jawOpen，可观察讲解动画或贴图表现');
         this.buildFace();
+        this.buildActionTests();
         this.note('已载入 '+states.length+' 个动作 · 不会修改原模板');
         return true;
-    };
-    Lab.prototype.view=function(face){
-        this.closeup=face;this.zoom=1;this.yaw=0;this.pitch=face ? .02 : .115;
-        this.ui.face.classList.toggle('active',face);this.ui.body.classList.toggle('active',!face);
-    };
-    Lab.prototype.camera=function(){
-        const h=this.height,aspect=this.aspect||1;
-        const target=this.center+h*(this.closeup ? .345 : .035);
-        const distance=(this.closeup?h*.53:Math.max(h*2.05,(this.width||h*.6)*1.75/aspect))*this.zoom;
-        const d=distance*Math.cos(this.pitch);
-        this.cam.camera.nearClip=Math.max(.001,h*.007);
-        this.cam.camera.farClip=Math.max(100,distance+h*15);
-        this.cam.setPosition(this.x+Math.sin(this.yaw)*d,target+Math.sin(this.pitch)*distance,-Math.cos(this.yaw)*d);
-        this.cam.lookAt(this.x,target,0);
     };
     Lab.prototype.play=function(name,time){
         if(!this.layer || !this.states?.includes(name))return;
@@ -297,7 +268,9 @@ CtHumanTest.attributes.add('audioSources',{
     Lab.prototype.navigate=function(key){
         const ui=this.ui,name=nav[key];
         this.action=key;this.heading=key==='walk'||key==='run'?-90:0;
-        if(key==='wait'||key==='stop'||key==='over')this.heading=-this.yaw*180/Math.PI;
+        // The action tester must show what the real driver does, including
+        // when facing is disabled. Keep simulated stops in the tour only.
+        if(!this.actionTest && (key==='wait'||key==='stop'||key==='over'))this.heading=-this.yaw*180/Math.PI;
         ui.navState.textContent=labels[key];
         this.app.fire('navigator_'+key);
         if(key==='start'){
@@ -501,6 +474,7 @@ CtHumanTest.attributes.add('audioSources',{
     };
     Lab.prototype.cancel=function(){
         const ui=this.ui;
+        this.endActionTest();
         this.token++;
         this.trace=null;
         ui.loopTest.textContent='▶　持续测试讲解循环';
@@ -530,29 +504,46 @@ CtHumanTest.attributes.add('audioSources',{
     };
     Lab.prototype.stop=function(){
         this.cancel();
+        this.resetActionChoices();
         this.ui.repeatBlink.checked=false;
         if(this.face){this.face.auto=false;this.faceStatus();}
-        this.distance=0;this.x=0;this.facing=0;
+        this.distance=0;this.x=0;this.facing=0;this.driverFacing=false;
         this.role?.setPosition(0,0,0);this.role?.setEulerAngles(0,0,0);
         if(this.ready)this.play('idle',.12);
         this.ui.mixResult.textContent='等待预览';
         this.note('已停止测试');
     };
     Lab.prototype.floorLines=function(){
-        const step=this.height*.27,y=this.floor-.003;
-        const offset=Math.round(this.x/step)*step;
+        const step=this.height*.27,y=this.floor-this.height*.002;
+        const {x,z}=this.shadow.getPosition(),offset=Math.round(x/step)*step;
         const light=new pc.Color(.15,.25,.29),dim=new pc.Color(.105,.16,.21);
         const line=(a,b,c,d,color)=>this.app.drawLine(new pc.Vec3(a,y,b),new pc.Vec3(c,y,d),color);
         for(let i=-13;i<=13;i++){
             const p=i*step;
-            line(offset+p,-7*step,offset+p,13*step,i%5===0?light:dim);
-            if(i>=-7)line(offset-13*step,p,offset+13*step,p,i===0?light:dim);
+            line(offset+p,z-7*step,offset+p,z+13*step,i%5===0?light:dim);
+            if(i>=-7)line(offset-13*step,z+p,offset+13*step,z+p,i===0?light:dim);
         }
         const color=new pc.Color(.24,.65,.59);
         for(let i=0;i<80;i++){
             const a=i*Math.PI/40,b=(i+1)*Math.PI/40,r=step*1.5;
-            line(this.x+Math.cos(a)*r,Math.sin(a)*r,this.x+Math.cos(b)*r,Math.sin(b)*r,color);
+            line(x+Math.cos(a)*r,z+Math.sin(a)*r,x+Math.cos(b)*r,z+Math.sin(b)*r,color);
         }
+    };
+    Lab.prototype.positionRole=function(dt){
+        const moving=this.action==='walk'||this.action==='run';
+        const following=!moving && !!this.model.script?.ctAnimVariants?.isFacingCamera?.();
+        this.role.setPosition(this.x,0,0);
+        // Sample the driver's heading while it owns rotation and once on
+        // release, so resuming simulated movement has no stale-angle jump.
+        if(following || this.driverFacing){
+            const f=this.role.forward;
+            if(f && f.x*f.x+f.z*f.z>1e-8)this.facing=Math.atan2(-f.x,-f.z)*180/Math.PI;
+        }
+        this.driverFacing=following;
+        if(following)return;
+        const difference=((this.heading-this.facing)%360+540)%360-180;
+        this.facing+=difference*Math.min(1,dt*10);
+        this.role.setEulerAngles(0,this.facing,0);
     };
     Lab.prototype.tick=function(dt){
         const ui=this.ui;
@@ -582,10 +573,6 @@ CtHumanTest.attributes.add('audioSources',{
                 return;
             }
         }
-        else if(this.refit && this.states.includes(this.layer.activeState)){
-            this.bounds();
-            this.refit=false;
-        }
         if(this.route && !this.route.paused){
             const r=this.route;
             r.remaining-=dt;
@@ -604,9 +591,7 @@ CtHumanTest.attributes.add('audioSources',{
                 const step=(run?this.assistant?.runSpeed??4:this.assistant?.walkSpeed??2)*dt;
                 this.distance+=step;this.x+=step;
             }
-            const difference=((this.heading-this.facing)%360+540)%360-180;
-            this.facing+=difference*Math.min(1,dt*10);
-            this.role.setPosition(this.x,0,0);this.role.setEulerAngles(0,this.facing,0);
+            this.positionRole(dt);
         }
         if(this.mix) {
             const m=this.mix;
@@ -648,10 +633,9 @@ CtHumanTest.attributes.add('audioSources',{
             if(e.side&2)this.write(2,weight);
             if(e.time>=duration){const value=ui.repeatBlink.checked?0:null;this.write(1,value);this.write(2,value);this.eye=null;}
         }
-        this.shadow.setPosition(this.x,this.floor,0);
-        this.camera();
-        if(!this.closeup)this.floorLines();
+        if(this.camera(dt) && !this.closeup)this.floorLines();
         const l=this.layer;
+        if(this.actionTest)this.observeAction(dt);
         if(this.trace)this.traceState();
         if(l.activeState!==this.lastState){
             this.lastState=l.activeState;ui.active.textContent=display(l.activeState);

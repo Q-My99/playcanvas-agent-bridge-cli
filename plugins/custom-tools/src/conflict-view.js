@@ -23,7 +23,8 @@ export function conflictView(box,api,locate,refresh,showError) {
   let previous,key;
   return (s,conflicts)=>{
     box.hidden=!conflicts.length;
-    const signature=JSON.stringify(conflicts.map(a=>[a.id,s.choices[a.id]?.action]));
+    const problem=s.removalIssue?.choices===s.choices?s.removalIssue.message:'';
+    const signature=JSON.stringify([problem,conflicts.map(a=>[a.id,s.choices[a.id]?.action])]);
     if (previous===s && key===signature) return;
     previous=s;key=signature;
     box.replaceChildren();
@@ -31,11 +32,18 @@ export function conflictView(box,api,locate,refresh,showError) {
     function choose(items,action) {
       try {
         const changes={};
+        const reserved=conflicts.filter(a=>!items.includes(a)).map(asset=>({asset,name:s.choices[asset.id]?.name}));
         for(const a of items) {
-          changes[a.id]={action,stamp:api.stamp(a.id),
-            name:['backup','rename'].includes(action)?suggest(s.catalog,a,action):''};
+          const prior=s.choices[a.id];
+          const name=prior?.action===action?prior.name:
+            ['backup','rename'].includes(action)?suggest(s.catalog,a,action,reserved):'';
+          changes[a.id]={action,stamp:api.stamp(a.id),name};
+          reserved.push({asset:a,name});
         }
-        Object.assign(s.choices,changes);
+        s.choices={...s.choices,...changes};
+        // The action can stay the same while the choice object is replaced.
+        // Rebind its input instead of editing the stale choice closure.
+        previous=null;
         refresh();
       } catch { showError('资源已变化，请刷新冲突'); }
     }
@@ -43,6 +51,7 @@ export function conflictView(box,api,locate,refresh,showError) {
     title.append(node('b','同名资源 · '+conflicts.length,'warn grow'));
     if (conflicts.length>1) {
       const all=node('select');
+      all.className='selectable';
       all.setAttribute('aria-label','统一处理所有同名资源');
       all.add(new Option('统一选择…',''));
       for(const [value,label] of Object.entries(actions)) all.add(new Option('全部'+label,value));
@@ -86,6 +95,16 @@ export function conflictView(box,api,locate,refresh,showError) {
       }
       box.append(card);
     }
-    box.append(node('div','选择后暂不写入。点击底部「核对并生成」确认本次操作。','muted'));
+    if(problem){
+      const note=node('div',null,'ct-removal-note');
+      note.setAttribute('role','alert');
+      note.append(node('b','无法删除并重建','bad'),node('div',problem,'report'));
+      if(new Set(conflicts.map(a=>a.type)).size===conflicts.length){
+        const pick=button(conflicts.length>1?'改选全部保留旧副本':'改选保留旧副本',()=>choose(conflicts,'backup'));
+        pick.className='ct-soft';
+        note.append(pick,node('span','只更改选择，确认生成后才写入。','muted'));
+      }
+      box.append(note);
+    }else box.append(node('div','选择后暂不写入。点击底部「核对并生成」确认本次操作。','muted'));
   };
 }

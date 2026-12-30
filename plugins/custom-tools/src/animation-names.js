@@ -6,7 +6,7 @@ export const captions=Object.fromEntries([...source.matchAll(/CtAnimVariants\.at
   .map(([,key,definition])=>[key,JSON.parse(definition)]));
 
 const labels={start:'入场',idle:'待机',walk:'行走',run:'跑步',explain:'讲解',stop:'到达',think:'思考',listen:'倾听',
-  wave:'挥手',bow:'鞠躬',clap:'鼓掌',dance:'跳舞',greet:'打招呼',nod:'点头'};
+  wave:'挥手',huishou:'挥手',bixin:'比心',bow:'鞠躬',clap:'鼓掌',dance:'跳舞',greet:'打招呼',nod:'点头'};
 export function actionName(key){
   const match=/^([a-z]+)(?:_?(\d+))?$/i.exec(key);
   if(!match||!Object.hasOwn(labels,match[1].toLowerCase()))return key;
@@ -21,12 +21,14 @@ export function actionLabel(key,groups={},clip=''){
   return parts.join(' · ');
 }
 
+export const reservedInteraction=name=>/^(navigator|assistant)_/.test(name) ||
+  /^(destroy|enable|disable|initialize|postinitialize|start|update|postupdate|prerender|postrender|frameend)$/.test(name);
 export function interactionHint(attrs){
   if(!attrs.customEnabled)return '';
   const event=attrs.customEvent?.trim();
   const scope=attrs.customEntity===false?'只响应全场通知':'只响应单独发给这个角色的通知';
   if(!event)return scope+'。请复制项目已有的互动名称，大小写要一致。';
-  if(/^(navigator|assistant)_/.test(event))return '这是系统保留的名称，请换一个互动名称。';
+  if(reservedInteraction(event))return '这是系统保留的名称，请换一个互动名称。';
   if(!attrs.customTarget)return scope+'。请选择互动时要播放的动作。';
   return scope+'。收到「'+event+'」时播放「'+actionName(attrs.customTarget)+'」。';
 }

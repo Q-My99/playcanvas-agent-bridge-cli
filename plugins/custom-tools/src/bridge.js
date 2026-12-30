@@ -1,13 +1,14 @@
 import { TEMPLATE_DIR, catalog, check, components, graph, graphName, resolveRows, validName, inspectModel, facePolicy, modelRotation } from './core.js';
 import {scriptService} from './script-service.js';
-import {neededIssues,sources} from './script-index.js';
+import {neededIssues,sources,facingUpgrade} from './script-index.js';
 import {verifyModel} from './verify.js';
 import {inspectClips,prepareClips,loadTrack,normalReport} from './clips.js';
 import {DRIVER,advanced,analyzeClips,mouthConfig} from './mouth.js';
 import {fingerprint} from './conflicts.js';
-import {validateChoices,updateExisting} from './update.js';
+import {checkOtherScenes,validateChoices,updateExisting} from './update.js';
 import {inspectWorkflow,workflowErrors} from './workflow.js';
 import {modelPreloadPlan,enablePreload} from './first-frame.js';
+import {hasPropTag,propService,verifiedModels} from './prop-service.js';
 
 const delay = ms => new Promise(done => setTimeout(done,ms));
 async function waitFor(fn, label) {
@@ -41,8 +42,11 @@ export function bridge(editor, pc, runtime, config) {
   const same=s=>!!s.context && s.context===context();
   const scan = id => catalog(assets.list().map(a => ({
     id:Number(a.get('id')),type:a.get('type'),name:a.get('name'),
-    path:(a.get('path') || []).map(Number),source:a.get('source_asset_id'),preload:a.get('preload')
+    path:(a.get('path') || []).map(Number),source:a.get('source_asset_id'),preload:a.get('preload'),
+    propCopy:a.get('type')==='animation'&&hasPropTag(a),
+    get propFor(){return this.propCopy&&assets.get(this.id)===a?verifiedModels(a,assets):[];}
   })),id);
+  const props=propService(editor,runtime,same,scan);
   async function ensureTemplateFolder(folderId,guard) {
     guard();
     const current=scan(folderId).templateFolder;
@@ -112,6 +116,8 @@ export function bridge(editor, pc, runtime, config) {
     if (!entities.root || !assets.createAnimStateGraph || !assets.createTemplate || !g.schema?.components?.getDefaultData)
       issues.push('当前 Editor 无法创建角色或资源');
     if (advanced(s) && !s.hostReady)issues.push('请先核实小程序宿主的随包脚本加载能力');
+    const variants=report.rows.ctAnimVariants;
+    if(s.eventOptions?.faceCamera && variants?.ready && !variants.canFaceCamera)issues.push(facingUpgrade);
     return issues.concat(neededIssues(report,facePolicy(s).order));
   }
   async function shapes(id,signal) {
@@ -151,7 +157,7 @@ export function bridge(editor, pc, runtime, config) {
     if(!catalog.models.some(a=>a.id===s.modelId))throw Error('主模型已移出角色目录，请重新扫描');
     const folder=catalog.templateFolder?.id;
     const templates=folder?[...catalog.byId.values()].filter(a=>a.type==='template' &&
-      a.path.at(-1)===folder && a.name===s.name):[];
+      a.path.at(-1)===folder && a.name.toLowerCase()===s.name.toLowerCase()):[];
     if(templates.length>1)throw Error('有多个同名模板，请先核对首帧资源');
     const template=templates.length===1 && assets.get(templates[0].id);
     const parts=template?Object.values(template.get('data.entities')||{}).map(e=>e.components)
@@ -163,7 +169,7 @@ export function bridge(editor, pc, runtime, config) {
     const label=existing?'模板 '+s.name+' 的模型 #'+model.asset:'主模型 #'+model.asset;
     const ids=plan.pending.map(a=>a.id);
     const bytes=plan.pending.reduce((sum,a)=>sum+Number(a.size||0),0);
-    const stamp=JSON.stringify([label,templates[0]?.id,ids,plan.missing]);
+    const stamp=JSON.stringify([label,templates[0]?.id,plan.assets.map(a=>[a.id,a.preload,a.asset.get('file.hash')]),plan.missing]);
     if(apply){
       if(stamp!==s.preloadStamp)throw Error('首帧资源已变化，请核对后重试');
       if(plan.missing.length)throw Error('请先检查缺失资源 #'+plan.missing.join('、#'));
@@ -192,12 +198,30 @@ export function bridge(editor, pc, runtime, config) {
       throw Error(e.message+(created.length?' · 请核对 CTMorphNormals 中的副本 #'+created.join(' / #'):''));
     }
   }
+  async function reviewRemoval(s,plan) {
+    const ids=new Set(plan.filter(p=>p.action==='remove').map(p=>String(p.asset.id)));
+    if(!ids.size)return;
+    function guard(){
+      if(s.cancelled?.()||!same(s)||!editor.call('permissions:write'))throw Error('场景或编辑权限已变化，请重新核对');
+    }
+    guard();
+    validateChoices(assets,plan);
+    await checkOtherScenes(editor,destination().sceneId,ids,guard);
+    guard();
+    validateChoices(assets,plan);
+  }
   async function generate(input,progress,isActive) {
     const s={...input,choices:structuredClone(input.choices||{}),pairs:structuredClone(input.pairs||[]),
       navTargets:{...input.navTargets},eventOptions:{...input.eventOptions},rows:resolveRows(input.rows),params:{...input.params}};
     const target=destination();
     const selectedId=s.catalog.folder.id;
-    const selectedPath=s.catalog.path(s.catalog.folder);
+    const selectedPath=s.catalog.path(s.catalog.folder),graphFolderId=s.catalog.graphFolder.id;
+    const sourceIds=[...new Set([s.modelId,...s.rows.map(row=>row.id)].filter(Boolean))];
+    const sourceStamp=()=>JSON.stringify(sourceIds.map(id=>{
+      const a=assets.get(id);
+      return a&&[id,a.get('name'),a.get('path'),a.get('type'),a.get('file.hash'),a.get('data.mapping'),a.get('data.events'),a.get('source_asset_id'),verifiedModels(a,assets)];
+    }));
+    const initialSources=sourceStamp();
     let templateFolderId=s.catalog.templateFolder?.id;
     let checkDrivers;
     function guard() {
@@ -213,12 +237,13 @@ export function bridge(editor, pc, runtime, config) {
     function preflight() {
       guard();
       s.catalog=scan(selectedId);
-      if (s.catalog.path(s.catalog.folder)!==selectedPath ||
+      if (s.catalog.path(s.catalog.folder)!==selectedPath || s.catalog.graphFolder.id!==graphFolderId ||
           (templateFolderId && templateFolderId!==s.catalog.templateFolder?.id))
         throw Error('生成目录已变化，请重新扫描');
       const checked=check(s);
       const errors = [...environment(s),...checked.errors];
       if (errors.length) throw Error(errors.join(' · '));
+      if(sourceStamp()!==initialSources)throw Error('生成期间模型或动画已变化，请重新扫描');
       if (checked.plan.length && !input.reviewed) throw Error('请先确认重名处理方式');
       validateChoices(assets,checked.plan);
       return checked.plan;
@@ -243,14 +268,29 @@ export function bridge(editor, pc, runtime, config) {
       guard();
       s.mouthConfig=mouthConfig(s,s.rows,analysis);
     }
-    preflight();
+    const reviewedPlan=preflight();
+    // Repeat the dialog's read-only check before any script or clip writes.
+    // updateExisting also rechecks immediately before retiring the old IDs.
+    if(reviewedPlan.some(p=>p.action==='remove')){
+      progress('核对其他场景引用');
+      try{await reviewRemoval({...s,cancelled:()=>!isActive()},reviewedPlan);}
+      catch(error){
+        // This is the last read-only gate. Failures later in the update may
+        // involve a rollback and must keep their own recovery instructions.
+        if(same(s)&&isActive())throw Object.assign(new Error(error.message),{removalBlocked:true});
+        throw error;
+      }
+      preflight();
+    }
     const required=facePolicy(s).order;
     const report=await dependencies.ensure({...s,cancelled:()=>!isActive()},required,progress);
+    s.legacyVariants=!report.rows.ctAnimVariants.canFaceCamera;
+    if(s.legacyVariants && s.eventOptions?.faceCamera)throw Error(facingUpgrade);
     checkDrivers=dependencies.pin(report,required);
     preflight();
-    const folderId=s.catalog.folder.id, graphFolderId=s.catalog.graphFolder.id;
+    const folderId=s.catalog.folder.id;
     const guid=pc.guid.create(), rootId=pc.guid.create();
-    let stateAsset, root, template, templateRequested=false;
+    let stateAsset, root, template, templateRequested=false,graphStamp;
     const notes=[], created=[];
     let repaired=0;
     const graphData=graph(s.rows,s.blend,s.pairs);
@@ -300,8 +340,13 @@ export function bridge(editor, pc, runtime, config) {
       guard();
       if (!stateAsset) throw Error('状态机创建未返回资源');
       const stateId=ref(stateAsset);
+      if(!stateId || s.catalog.byId.has(stateId))throw Error('未返回新的状态机 ID，请刷新冲突');
       await waitFor(()=>same(s) && assets.get(stateId)?.get('data.layers.0.name')==='Base','状态机同步');
       guard();
+      if(assets.get(stateId)!==stateAsset || stateAsset.get('type')!=='animstategraph')
+        throw Error('状态机资源已变化，请重新扫描');
+      graphStamp=fingerprint(stateAsset);
+      if(sourceStamp()!==initialSources)throw Error('生成期间模型或动画已变化，请重新扫描');
       const finalScan=scan(folderId);
       if (finalScan.graphFolder.id!==graphFolderId || finalScan.templateFolder?.id!==templateFolderId) throw Error('资源目录变更，请重新扫描');
       finalScan.byId.delete(stateId);
@@ -317,6 +362,16 @@ export function bridge(editor, pc, runtime, config) {
         throw Error('状态机回读不一致');
       progress('创建角色、绑定动画和脚本');
       bindPrepared();
+      const bound=[...new Set([s.modelId,...s.rows.map(r=>r.id)])].map(id=>{
+        const a=assets.get(id);
+        if(!a||a.get('type')!==(id===s.modelId?'model':'animation'))throw Error('角色资源引用失效 #'+id);
+        return {id,a,hash:a.get('file.hash')};
+      });
+      function verifyReferences(){
+        if(assets.get(stateId)!==stateAsset||fingerprint(stateAsset)!==graphStamp||
+           sourceStamp()!==initialSources||bound.some(({id,a,hash})=>assets.get(id)!==a||a.get('file.hash')!==hash))
+          throw Error('创建期间状态机、模型或动画引用已变化，请重新核对');
+      }
       const parts=components(s,stateId,guid,k=>g.schema.components.getDefaultData(k));
       const expected=structuredClone(parts);
       guard();
@@ -327,18 +382,27 @@ export function bridge(editor, pc, runtime, config) {
         root.get('parent')!==target.root.get('resource_id')) throw Error('角色未创建在当前场景 Root 下');
       verifyModel(entities.get(guid).get('components'),expected,guid,'场景实例');
       guard();
+      verifyReferences();
+      if(assets.list().some(a=>
+        Number(a.get('path')?.at(-1))===templateFolderId && a.get('name')?.toLowerCase()===s.name.toLowerCase()))
+        throw Error('创建模板前输出资源已变化，请刷新冲突');
       progress('创建 Template · '+s.name);
       templateRequested=true;
       template=await assets.createTemplate({name:s.name,entity:root,folder:assets.get(templateFolderId),preload:true});
       guard();
       if (!template) throw Error('Template 未返回资源，请检查 Assets');
       const id=ref(template);
+      if(!id || id===stateId || finalScan.byId.has(id) || template.get('type')!=='template')
+        throw Error('未返回新的模板 ID，请核对 Assets');
       progress('验证 Template、动画和口型引用');
       await waitFor(()=>same(s) && assets.get(id)?.get('data.entities') && Number(root.get('template_id'))===id,'Template 关联');
       guard();
-      const modelId=root.get('template_ent_ids')?.[guid];
+      verifyReferences();
+      const ids=root.get('template_ent_ids'),modelId=ids?.[guid];
       const saved=assets.get(id);
-      if (!modelId || saved.get('name')!==s.name || Number(saved.get('path')?.at(-1))!==templateFolderId ||
+      if (!modelId || Object.values(ids).filter(x=>x===modelId).length!==1 ||
+          entities.get(guid)?.get('parent')!==rootId || saved!==template ||
+          saved.get('name')!==s.name || Number(saved.get('path')?.at(-1))!==templateFolderId ||
           root.get('parent')!==target.root.get('resource_id') || entities.get(rootId)!==root)
         throw Error('Template 名、目录或关联不一致');
       verifyModel(saved.get('data.entities')[modelId]?.components,expected,modelId,'模板');
@@ -359,10 +423,13 @@ export function bridge(editor, pc, runtime, config) {
       }
       if (entities.get(rootId) || (!same(s) && root)) added.push('实体 '+rootId);
       if (same(s) && !templateRequested && !entities.get(rootId) && !entities.get(guid) && stateAsset &&
+          graphStamp && fingerprint(stateAsset)===graphStamp &&
           assets.get(ref(stateAsset))===stateAsset && stateAsset.get('name')===graphName(s) &&
           !s.catalog.byId.has(ref(stateAsset)) && stateAsset.get('type')==='animstategraph' &&
           Number(stateAsset.get('path')?.at(-1))===graphFolderId &&
-          !entities.list().some(x=>x.get('components.anim.stateGraphAsset')===ref(stateAsset))) {
+          !entities.list().some(x=>x.get('components.anim.stateGraphAsset')===ref(stateAsset)) &&
+          !assets.list().some(x=>x.get('type')==='template' && Object.values(x.get('data.entities')||{})
+            .some(e=>Number(e.components?.anim?.stateGraphAsset)===ref(stateAsset)))) {
         try { await assets.delete([stateAsset]); added.shift(); } catch { notes.push('状态机清理失败'); }
       }
       if (added.length) notes.push('保留待检查 '+added.join(' / '));
@@ -372,5 +439,5 @@ export function bridge(editor, pc, runtime, config) {
   }
   const stamp=id=>fingerprint(assets.get(id));
   const instances=id=>entities.list().filter(e=>Number(e.get('template_id'))===id && e.get('parent')===entities.root?.get('resource_id')).length;
-  return {scan,context,same,destination,environment,dependencies,locate,shapes,inspect,inspectNormals,copyNormals,firstFrame,generate,stamp,instances,driverStatus,installDriver};
+  return {scan,context,same,destination,environment,dependencies,locate,shapes,inspect,inspectNormals,copyNormals,props,firstFrame,reviewRemoval,generate,stamp,instances,driverStatus,installDriver};
 }

@@ -11,10 +11,16 @@ function fixture(){
     const keys=key.split('.'),field=keys.pop();
     keys.reduce((v,k)=>v[k],data)[field]=value;
   }});
-  const role=id=>({name:'Model',resource_id:id,components:{anim:{stateGraphAsset:4},model:{asset:6},script:{
+  const role=id=>({name:'Model',resource_id:id,components:{anim:{stateGraphAsset:4,animationAssets:{'Base:idle_1':{asset:21}}},model:{asset:6},script:{
     order:['sdsAssistant','sdsLipSync'],scripts:{sdsAssistant:{},sdsLipSync:{attributes:{fallbackAudioPlayerEntity:id}}}
   }}});
   assets.set(8,observer({type:'template',id:8,name:'Role',data:{entities:{m:role('m')}}}));
+  for(const [id,name] of [[4,'idle_1'],[5,'huishou']]){
+    assets.set(id,observer({type:'animstategraph',id,data:{states:{0:{name:'START'},1:{name}},
+      layers:{0:{name:'Base',states:[0,1]}}}}));
+  }
+  assets.set(6,observer({type:'model',id:6}));
+  assets.set(21,observer({type:'animation',id:21}));
   const selection={items:[],set(items){this.items=items;}};
   const entities={
     get:id=>nodes.get(id),list:()=>[...nodes.values()],
@@ -39,7 +45,9 @@ function fixture(){
     get:id=>assets.get(id),instantiateTemplates:async([template],host)=>{
       expect(saved).toBe(true);
       log.push('instantiate');
-      return [entities.create({name:'Role',parent:host,template_id:template.get('id'),children:[role(guid())]})];
+      const model=role(guid());
+      return [entities.create({name:'Role',parent:host,template_id:template.get('id'),
+        template_ent_ids:{[model.resource_id]:'m'},children:[model]})];
     }
   }};
   const editor={api:{globals:g},call:(name,...a)=>{
@@ -54,7 +62,7 @@ function fixture(){
   }};
   const api={destination:()=>({projectId:11,branchId:'main',sceneId:context,key:String(context),root:entities.root}),
     dependencies:{ensureLab:async()=>{log.push('script');return 88;}}};
-  return {selection,assets,g,entities,scenes,log,role,observer,nodes,open,api,
+  return {selection,assets,g,entities,scenes,log,role,observer,nodes,open,api,editor,pc,
     readOnly:()=>writable=false,build:()=>buildTestScene(editor,pc,api,()=>{},()=>true)};
 }
 
@@ -149,7 +157,7 @@ test('选中模板时等待父节点保存，置于 TinyAppRoot，重复构建�
 test('选中实例子节点时只复制角色设置并重映射自身引用',async()=>{
   const f=fixture();
   const child=f.observer({...f.role('source-model'),parent:'role'});
-  const source=f.observer({name:'Role',resource_id:'role',template_id:8,children:['source-model']});
+  const source=f.observer({name:'Role',resource_id:'role',template_id:8,template_ent_ids:{'source-model':'m'},children:['source-model']});
   f.nodes.set('source-model',child);f.nodes.set('role',source);f.selection.set([child]);
   expect(selectionForLab(f.g).template).toBe(8);
   await f.build();
@@ -157,6 +165,230 @@ test('选中实例子节点时只复制角色设置并重映射自身引用',asy
   const key='components.script.scripts.sdsLipSync.attributes.fallbackAudioPlayerEntity';
   expect(model.get(key)).toBe(model.get('resource_id'));
   expect(child.get(key)).toBe('source-model');
+});
+async function existingRole(){
+  const f=fixture();
+  f.selection.set([f.assets.get(8)]);
+  const {instance}=await f.build();
+  const root=f.entities.get(instance),child=f.entities.get(root.get('children')[0]);
+  const setActions=(model,id,action)=>{
+    model.set('components.anim',{stateGraphAsset:id,animationAssets:{['Base:'+action]:{asset:21}},speed:id});
+    model.get('components.script.order').push('ctAnimVariants');
+    model.set('components.script.scripts.ctAnimVariants',{enabled:true,attributes:{
+      targetWait:action,targetStop:action,customEnabled:true,customEvent:'guide:greet',customTarget:action
+    }});
+  };
+  setActions(child,4,'idle_1');
+  child.set('components.script.scripts.sdsLipSync.attributes.gain',.75);
+  child.set('components.sound',{enabled:true,volume:.7});
+  root.set('template_ent_ids',{[child.get('resource_id')]:'m'});
+  const src=f.observer({...f.role('source-model'),parent:'source-root'});
+  const sourceRoot=f.observer({name:'Source',resource_id:'source-root',template_id:8,
+    template_ent_ids:{'source-model':'m'},children:['source-model']});
+  setActions(src,5,'huishou');
+  const rebuild=async()=>{
+    // Keep the saved TestScene snapshot separate from the source observers.
+    let inLab=false;
+    const sourceEntities={root:f.observer({resource_id:'other'}),list:()=>[src,sourceRoot],
+      get:id=>id==='source-root'?sourceRoot:src};
+    const globals={...f.g,get entities(){return inLab?f.entities:sourceEntities;},
+      selection:{items:[src],set(){}}};
+    const editor={api:{globals},call(name,...args){
+      if(name==='scene:load'){inLab=true;Object.assign(sourceEntities,f.entities);return;}
+      return f.editor.call(name,...args);
+    }};
+    const api={...f.api,destination:()=>inLab?f.api.destination():{...f.api.destination(),sceneId:1,key:'1'}};
+    return buildTestScene(editor,f.pc,api,()=>{},()=>true);
+  };
+  return {...f,root,child,src,sourceRoot,rebuild};
+}
+test('跨场景选择 Model 只刷新旧测试实例的动作绑定、状态机及事件配置',async()=>{
+  const f=await existingRole(),before=structuredClone(f.child.data),original=structuredClone(f.src.data);
+  await f.rebuild();
+  const expected=before.components;
+  expected.anim.stateGraphAsset=5;
+  expected.anim.animationAssets=original.components.anim.animationAssets;
+  expected.script.scripts.ctAnimVariants=original.components.script.scripts.ctAnimVariants;
+  expect(f.child.data).toEqual(before);
+  expect(f.src.data).toEqual(original);
+  expect(f.log.filter(x=>x==='instantiate')).toHaveLength(1);
+  expect(f.assets.get(8).get('data.entities.m.components.anim.stateGraphAsset')).toBe(4);
+});
+test('重选模板资源或在 TestScene 内构建不覆盖已调试动作',async()=>{
+  const f=await existingRole(),before=structuredClone(f.child.data);
+  const set=f.child.set;
+  f.child.set=()=>{throw Error('不应写入测试角色');};
+  for(const item of [f.assets.get(8),f.child]){
+    f.selection.set([item]);await f.build();
+  }
+  f.child.set=set;
+  expect(f.child.data).toEqual(before);
+});
+test('同模板多实例、Model 不唯一、模型不匹配或脚本缺失时停止动作同步',async()=>{
+  for(const alter of [
+    f=>f.entities.create({name:'Other',template_id:8,parent:f.entities.root}),
+    f=>f.entities.create({...f.role('extra'),parent:f.root}),
+    f=>f.child.set('components.model.asset',9),
+    f=>f.root.set('template_ent_ids',{[f.child.get('resource_id')]:'different'}),
+    f=>f.child.set('components.script.scripts.ctAnimVariants',null),
+    f=>f.src.set('components.anim.animationAssets',{})
+  ]){
+    const f=await existingRole();
+    alter(f);
+    const before=structuredClone(f.child.data);
+    await expect(f.rebuild()).rejects.toThrow('同步');
+    expect(f.child.data).toEqual(before);
+  }
+});
+test('编辑器拒绝写入时恢复已修改的测试场景动作配置',async()=>{
+  const f=await existingRole(),before=structuredClone(f.child.data),set=f.child.set;
+  f.child.set=(key,value)=>{if(!key.endsWith('.ctAnimVariants'))set(key,value);};
+  await expect(f.rebuild()).rejects.toThrow('回读失败');
+  expect(f.child.data).toEqual(before);
+});
+
+test('模板选择有多个 Model 或多个同模板测试实例时不猜测目标，明确选中实例时可复用',async()=>{
+  const f=fixture(),tpl=f.assets.get(8);
+  tpl.set('data.entities.another',f.role('another'));
+  f.selection.set([tpl]);await expect(f.build()).rejects.toThrow('唯一');
+  expect(f.log).toEqual([]);
+  const lab=await existingRole();
+  lab.entities.create({name:'Role2',template_id:8,parent:lab.entities.root});
+  lab.selection.set([lab.assets.get(8)]);await expect(lab.build()).rejects.toThrow('多个同模板');
+  lab.selection.set([lab.child]);expect((await lab.build()).instance).toBe(lab.root.get('resource_id'));
+});
+
+test('复制时重映射模板内部其他节点引用，不把源场景的骨骼或脚本 GUID 带入测试实例',async()=>{
+  const f=fixture(),model=f.role('source-model');
+  model.components.anim.rootBone='source-skeleton';
+  model.components.script.scripts.sdsAssistant.attributes={pointer:'source-skeleton'};
+  const child=f.observer({...model,parent:'source'});
+  const source=f.observer({name:'R',resource_id:'source',template_id:8,children:['source-model','source-skeleton'],
+    template_ent_ids:{'source-model':'m','source-skeleton':'skeleton'}});
+  f.nodes.set('source-model',child);f.nodes.set('source',source);f.selection.set([child]);
+  const create=f.g.assets.instantiateTemplates;
+  f.g.assets.instantiateTemplates=async(...args)=>{
+    const [instance]=await create(...args);
+    f.entities.create({name:'Skeleton',resource_id:'lab-skeleton',parent:instance});
+    instance.set('template_ent_ids.lab-skeleton','skeleton');
+    return [instance];
+  };
+  await f.build();
+  const actor=f.entities.list().find(e=>e.get('name')==='Model');
+  expect(actor.get('components.anim.rootBone')).toBe('lab-skeleton');
+  expect(actor.get('components.script.scripts.sdsAssistant.attributes.pointer')).toBe('lab-skeleton');
+});
+
+test('重建前拒绝已删除动画、错误状态图、过期绑定和重复 Model 映射',async()=>{
+  for(const alter of [
+    f=>f.assets.delete(21),
+    f=>f.src.set('components.anim.stateGraphAsset',21),
+    f=>f.src.set('components.anim.animationAssets',{'Base:old':{asset:21}}),
+    f=>f.sourceRoot.set('template_ent_ids.duplicate','m'),
+    f=>f.root.set('template_ent_ids.duplicate','m')
+  ]){
+    const f=await existingRole();alter(f);
+    const before=structuredClone(f.child.data);
+    await expect(f.rebuild()).rejects.toThrow('同步');
+    expect(f.child.data).toEqual(before);
+  }
+});
+
+function mouth(model,name,scale){
+  const scripts=model.get('components.script');
+  scripts.order=scripts.order.filter(k=>k!=='sdsLipSync').concat('ctMouthDriver');
+  delete scripts.scripts.sdsLipSync;
+  scripts.scripts.ctMouthDriver={enabled:true,attributes:{
+    mouthDriveMode:'hybrid',profileV1:JSON.stringify({version:1,hz:20,mouthScale:scale,release:scale/10,compensate:true,
+      states:[{name,loop:true,mode:'hybrid',curve:0}],curves:[{bytes:name==='huishou'?'AQI=':'AQA=',duration:1}]})}};
+}
+test('重建同步口型动作和曲线，保留测试实例口型倍率与收嘴时间',async()=>{
+  const f=await existingRole();
+  mouth(f.src,'huishou',1);mouth(f.child,'idle_1',2);
+  await f.rebuild();
+  const profile=JSON.parse(f.child.get('components.script.scripts.ctMouthDriver.attributes.profileV1'));
+  expect(profile.states[0].name).toBe('huishou');
+  expect(profile.curves[0].bytes).toBe('AQI=');
+  expect([profile.mouthScale,profile.release]).toEqual([2,.2]);
+});
+test('口型驱动不一致或动作曲线失效时不写入错误的测试动画',async()=>{
+  for(const old of [false,true]){
+    const f=await existingRole();
+    mouth(f.src,old?'obsolete':'huishou',1);
+    if(old)mouth(f.child,'idle_1',2);
+    const before=structuredClone(f.child.data);
+    await expect(f.rebuild()).rejects.toThrow('口型');
+    expect(f.child.data).toEqual(before);
+  }
+});
+test('失败回滚仅还原自己写入的字段，保留期间的协作修改',async()=>{
+  const f=await existingRole(),put=f.child.set;
+  f.child.set=(key,value)=>{
+    if(key.endsWith('.ctAnimVariants')){
+      put('components.anim.stateGraphAsset',123);
+      throw Error('拒绝写入');
+    }
+    put(key,value);
+  };
+  await expect(f.rebuild()).rejects.toThrow('拒绝写入');
+  expect(f.child.get('components.anim.stateGraphAsset')).toBe(123);
+  expect(f.child.get('components.anim.animationAssets')).toEqual({'Base:idle_1':{asset:21}});
+});
+test('脚本准备阶段源动作已被修改或保存期间测试实例变化时不报告同步成功',async()=>{
+  for(const source of [true,false]){
+    const f=await existingRole();
+    if(source)f.api.dependencies.ensureLab=async()=>{f.src.set('components.anim.stateGraphAsset',123);};
+    else f.g.realtime.scenes.current.whenNothingPending=done=>{f.child.set('components.anim.stateGraphAsset',123);done();};
+    await expect(f.rebuild()).rejects.toThrow(/变化|回读/);
+    expect(f.child.get('components.anim.stateGraphAsset')).toBe(source?4:123);
+  }
+});
+test('模板过期、模型丢失、外部口型实体无法映射时拒绝跨场景复制',async()=>{
+  for(const kind of ['template','model','reference']){
+    const f=fixture(),asset=f.assets.get(8);
+    if(kind==='template'){
+      f.selection.set([asset]);f.api.dependencies.ensureLab=async()=>asset.set('data.entities.m.name','new');
+    }else if(kind==='model'){
+      f.assets.delete(6);f.selection.set([asset]);
+    }else{
+      const child=f.observer({...f.role('source-model'),parent:'role'});
+      const owner=f.observer({name:'Role',resource_id:'role',template_id:8,template_ent_ids:{'source-model':'m'}});
+      child.set('components.script.scripts.sdsLipSync.attributes.fallbackAudioPlayerEntity','another-scene-node');
+      f.nodes.set('source-model',child);f.nodes.set('role',owner);f.selection.set([child]);
+    }
+    await expect(f.build()).rejects.toThrow(/变化|引用/);
+    expect(f.log).not.toContain('instantiate');
+  }
+});
+test('复用测试角色前核对有效的实际播放目标与测试动画引用',async()=>{
+  for(const alter of [
+    f=>f.child.set('components.anim.animationAssets.Base:idle_1.asset',99),
+    f=>f.child.set('components.script.scripts.ctAnimVariants.attributes.targetWait','deletedAction'),
+    f=>f.child.set('components.model.asset',null)
+  ]){
+    const f=await existingRole();alter(f);f.selection.set([f.assets.get(8)]);
+    await expect(f.build()).rejects.toThrow(/失效|引用|缺失/);
+  }
+});
+test('重建时同步有效骨骼与脚本自身引用，不保留测试实例的失效 GUID',async()=>{
+  const f=await existingRole();
+  f.src.set('components.anim.rootBone','source-root');
+  f.child.set('components.script.scripts.sdsLipSync.attributes.fallbackAudioPlayerEntity','obsolete');
+  await f.rebuild();
+  expect(f.child.get('components.anim.rootBone')).toBe(f.root.get('resource_id'));
+  expect(f.child.get('components.script.scripts.sdsLipSync.attributes.fallbackAudioPlayerEntity')).toBe(f.child.get('resource_id'));
+});
+test('等待保存时出现同模板协作实例，不再重复创建；首选角色写入失败需明确提示',async()=>{
+  const f=fixture();f.selection.set([f.assets.get(8)]);
+  f.g.realtime.scenes.current.whenNothingPending=done=>{
+    f.entities.create({name:'Other',template_id:8,parent:f.entities.root});done();
+  };
+  await expect(f.build()).rejects.toThrow('已变化');expect(f.log).not.toContain('instantiate');
+  const lab=await existingRole();
+  const rig=lab.entities.list().find(e=>e.get('tags')?.includes('custom-tools-human-test'));
+  rig.set('components.script.scripts.ctHumanTest.attributes.preferred',null);
+  rig.set=()=>{};
+  lab.selection.set([lab.child]);await expect(lab.build()).rejects.toThrow('首选角色');
 });
 test('拒绝无权限、同名歧义和已有业务场景，不生成资源',async()=>{
   const f=fixture();f.readOnly();await expect(f.build()).rejects.toThrow('编辑权限');expect(f.log).toEqual([]);
@@ -177,6 +409,16 @@ test('重新构建保留已有音频列表',async()=>{
   rig.set(path,saved);
   await f.build();
   expect(rig.get(path)).toEqual(saved);
+});
+test('重建前识别重复测试台和重复 TinyAppRoot，不改现有测试角色',async()=>{
+  for(const extra of [{tags:['custom-tools-human-test']},{name:'TinyAppRoot'}]){
+    const f=fixture();
+    await f.build();f.entities.create({...extra,parent:f.entities.root});
+    const n=f.nodes.size,writes=f.log.length;
+    await expect(f.build()).rejects.toThrow('多个测试台');
+    expect(f.nodes.size).toBe(n);
+    expect(f.log.length).toBe(writes);
+  }
 });
 
 test('讲解列表按顺序显示直链和工程音频，本地关联可还原且不改配置',()=>{

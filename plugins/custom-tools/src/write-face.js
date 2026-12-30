@@ -10,7 +10,7 @@ function valid(field,value){
 function checkScript(g,name){
   const list=g.assets.list().filter(a=>a.get('type')==='script' && a.get('data.scripts.'+name));
   if(list.length!==1 || !list[0].get('preload') || problems(name,list[0].get('data.scripts.'+name)).length)
-    throw Error(name+' 缺失、重名、未预加载或属性不兼容，请先检查工程依赖。');
+    throw Error(name+' 缺失、重名、未预加载或属性不兼容，请先检查工程依赖注入。');
 }
 
 // Only accept deltas against the values seen by this Launch. Never replace the whole Script component.

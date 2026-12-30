@@ -2,6 +2,7 @@
 // listeners are removed: Tiny replaces the controller when entering a point.
 var CtAnimVariants=pc.createScript('ctAnimVariants');
 CtAnimVariants.attributes.add('overrideEnabled',{"name":"overrideEnabled","type":"boolean","default":true,"title":"自定义动作播放","description":"开启后可以选择导航、点播和互动时播放的动作。关闭后沿用角色原来的动作，语音联动仍然有效。"});
+CtAnimVariants.attributes.add('faceCamera',{"name":"faceCamera","type":"boolean","default":false,"title":"接管动作时面向相机","description":"接管站定动作时平滑转向相机，只水平转动角色根节点。行走和跑步保持移动方向，动作结束后恢复原朝向。","visibleif":"overrideEnabled"});
 CtAnimVariants.attributes.add('randomize',{"name":"randomize","type":"boolean","default":false,"title":"随机换动作","description":"同一组有多段动画时，勾选后随机挑选，尽量避开上一段。不勾选则按顺序轮换。选具体编号时只播那一段。","visibleif":"overrideEnabled"});
 
 CtAnimVariants.attributes.add('receiveStart',{"name":"receiveStart","type":"boolean","default":true,"title":"自选入场动作","description":"开始导航时播放下方选定的动作。不勾选则沿用原动作。角色刚加载时的入场动画不受影响。","visibleif":"overrideEnabled"});
@@ -50,6 +51,7 @@ CtAnimVariants.prototype.initialize=function () {
     });
     this.on('attr',function (name) {
         if(/^(receive|target|listen)/.test(name))self.cancel();
+        if(name==='faceCamera' && !self.faceCamera)self.releaseFacing(true);
         if(name==='autoExplain' && !self.autoExplain && self.speaking) {
             self.speaking=false;
             var anim=self.entity.anim;
@@ -104,17 +106,181 @@ CtAnimVariants.prototype.baseOf=function (name) {
     return this.parents[name]||name;
 };
 
-CtAnimVariants.prototype.cancel=function () {
+CtAnimVariants.prototype.clearCommands=function () {
     this.pending=null;
     this.explainLoop=null;
+    // A new command can arrive before animationUpdate consumes our trigger.
+    if(this.issued && this.entity.anim)this.entity.anim.resetTrigger(this.issued);
+    this.issued=null;
+};
+
+// Script triggers, camera facing and navigation have different lifetimes.
+// Switching between two gestures must keep the first standing orientation.
+CtAnimVariants.prototype.movingAction=function (name) {
+    var key=this.baseOf(name);
+    return key==='walk'||key==='run'||/^(walk|run)_?\d+$/.test(name);
+};
+
+CtAnimVariants.prototype.facingBlocked=function () {
+    var a=this.assistant;
+    return !!((a && (a._isMoving || a.enabled===false)) ||
+        (this.routeMotion && this.routeMotion.controller===(a && a._controller)));
+};
+
+CtAnimVariants.prototype.facingCamera=function () {
+    var a=this.assistant,root=this.entity.parent;
+    function valid(entity){
+        if(!entity || entity.enabled===false || typeof entity.getPosition!=='function' || entity._destroying ||
+            (entity.camera && entity.camera.enabled===false))return false;
+        // Rotating a camera's own parent cannot make the character face it.
+        for(var node=entity;node;node=node.parent)if(node===root)return false;
+        return true;
+    }
+    // Some Tiny versions delegate this getter to a launcher singleton that
+    // may be absent during a scene change.
+    var current;
+    try{current=a && a.tinyRoot && a.tinyRoot.camera;}catch(unavailable){}
+    if(valid(current))return current;
+    if(a && valid(a.cameraEntity))return a.cameraEntity;
+    var cameras=this.app.systems && this.app.systems.camera && this.app.systems.camera.cameras;
+    var first=null;
+    for(var i=0;cameras && i<cameras.length;i++){
+        var camera=cameras[i],entity=camera.entity;
+        if(camera.renderTarget || camera.enabled===false || !valid(entity))continue;
+        if(entity.tags && entity.tags.has && (entity.tags.has('ct-lab-camera') || entity.tags.has('MainCamera')))return entity;
+        if(!first)first=entity;
+    }
+    return first;
+};
+
+CtAnimVariants.prototype.requestFacing=function (name,requested) {
+    if(!this.bound || !this.faceCamera || !this.overrideEnabled)return;
+    if(this.facingBlocked() || this.movingAction(name) || this.movingAction(requested)){
+        this.releaseFacing(false);
+        return;
+    }
+    if(requested==='idle'){this.releaseFacing(true);return;}
+    var a=this.assistant;
+    this.facingRequest={name:name,controller:a && a._controller,waiting:2};
+};
+
+CtAnimVariants.prototype.ownsFacing=function (pose) {
+    var a=this.assistant,root=pose.root;
+    if(!this.entity || !this.entity.script || this.entity.parent!==root || root.parent!==pose.parent || root._destroying ||
+        pose.controller!==(a && a._controller) || this.facingBlocked() ||
+        (a && (a!==this.entity.script.sdsAssistant || pose.host!==a.parentEntity)))return false;
+    var r=root.getLocalRotation(),last=pose.last;
+    return Math.abs(r.x*last.x+r.y*last.y+r.z*last.z+r.w*last.w)>0.999999;
+};
+
+CtAnimVariants.prototype.releaseFacing=function (restore,instant) {
+    var pose=this.facingPose;
+    this.facingRequest=null;
+    if(!pose)return;
+    if(restore && this.ownsFacing(pose)){
+        if(!instant){
+            if(!pose.returning)pose.elapsed=0;
+            pose.returning=true;
+            return;
+        }
+        pose.root.setLocalRotation(pose.saved);
+    }
+    this.facingPose=null;
+};
+
+CtAnimVariants.prototype.isFacingCamera=function () {
+    return !!this.facingPose;
+};
+
+CtAnimVariants.prototype.updateFacing=function (dt) {
+    var request=this.facingRequest,pose=this.facingPose,a=this.assistant;
+    if(!this.entity || !this.entity.script){this.releaseFacing(false);return;}
+    var anim=this.entity.anim,layer=anim && anim.baseLayer,root=this.entity.parent;
+    // The Tiny host can own a stage shared by several characters. The local
+    // parent of Model is the role pivot and Model retains its FBX correction.
+    if(!root || root===this.app.root || root.name==='TinyAppRoot' || root.name==='Root' ||
+        root._destroying || this.facingBlocked() || (request && request.controller!==(a && a._controller)) ||
+        (pose && !this.ownsFacing(pose))){
+        this.releaseFacing(false);return;
+    }
+    // Imported roles may share an arbitrarily named pivot. Only inspect
+    // its direct children on takeover or a change to the sibling count.
+    var children=root.children;
+    if(children && (!pose || (request && request.waiting) || children.length!==pose.childCount)){
+        for(var i=0;i<children.length;i++){
+            var sibling=children[i];
+            if(sibling!==this.entity && sibling.script && sibling.script.sdsAssistant){
+                this.releaseFacing(false);return;
+            }
+        }
+        if(pose)pose.childCount=children.length;
+    }
+    if(request && (!this.faceCamera || !this.bound || !this.overrideEnabled ||
+        !layer || !anim.enabled || !anim.playing || layer.activeState!==request.name)){
+        if(request.waiting>0 && this.faceCamera && this.bound && this.overrideEnabled && layer && anim.enabled && anim.playing){
+            request.waiting--;return;
+        }
+        this.releaseFacing(!(layer && this.movingAction(layer.activeState)));
+        request=null;pose=this.facingPose;
+    }
+    if(!request && (!pose || (layer && this.movingAction(layer.activeState)))){
+        this.releaseFacing(false);return;
+    }
+    var step=Math.min(dt,0.05);
+    if(!(step>0))return;
+    var angle,delta,dir=1,rad=180/Math.PI;
+    if(request){
+        request.waiting=0;
+        var camera=this.facingCamera();
+        if(!camera){if(pose)this.releaseFacing(true);return;}
+        var target;
+        try{target=camera.getPosition();}catch(unavailable){}
+        if(!target || !isFinite(target.x) || !isFinite(target.z)){if(pose)this.releaseFacing(true);return;}
+        var position=root.getPosition(),forward=root.forward;
+        var dx=target.x-position.x,dz=target.z-position.z;
+        if(!(dx*dx+dz*dz>0.000001) || !(forward.x*forward.x+forward.z*forward.z>0.000001))return;
+        if(!pose){
+            var local=root.getLocalRotation();
+            pose=this.facingPose={root:root,parent:root.parent,host:a && a.parentEntity,controller:request.controller,
+                saved:local.clone(),last:local.clone(),rotation:new pc.Quat(),elapsed:0,childCount:children && children.length};
+        }
+        pose.returning=false;
+        delta=(Math.atan2(dx,dz)-Math.atan2(forward.x,forward.z))*rad;
+        delta=(delta+540)%360-180;
+        angle=Math.abs(delta);
+        dir=delta<0?-1:1;
+    }else{
+        var current=root.getLocalRotation(),saved=pose.saved;
+        var dot=current.x*saved.x+current.y*saved.y+current.z*saved.z+current.w*saved.w;
+        angle=2*Math.acos(Math.min(1,Math.abs(dot)))*rad;
+    }
+    pose.elapsed+=step;
+    var limit=480*step*Math.min(1,pose.elapsed/0.08,Math.sqrt(angle/30));
+    if(pose.returning){
+        if(angle<=Math.max(0.15,limit)){
+            root.setLocalRotation(saved);this.facingPose=null;return;
+        }
+        root.setLocalRotation(pose.rotation.slerp(current,saved,limit/angle));
+    }else if(angle>0.05){
+        // Pre-multiply a world-up turn. Do not flatten a tilted anchor or
+        // replace the character's authored pitch, roll, position or scale.
+        root.setRotation(pose.rotation.setFromAxisAngle(pc.Vec3.UP,dir*Math.min(angle,limit)).mul(root.getRotation()));
+    }
+    pose.last.copy(root.getLocalRotation());
+};
+
+CtAnimVariants.prototype.cancel=function () {
+    this.clearCommands();
+    this.releaseFacing(true);
+    this.routeMotion=null;
 };
 
 CtAnimVariants.prototype.detach=function () {
-    this.cancel();
+    this.clearCommands();
+    this.releaseFacing(true,true);
+    this.routeMotion=null;
     if(!this.bound)return;
     this.bound=false;
-    if(this.issued && this.entity.anim)this.entity.anim.resetTrigger(this.issued);
-    this.issued=null;
     for(var i=0;i<this.listeners.length;i++) {
         var l=this.listeners[i];
         l.bus.off(l.event,l.fn,this);
@@ -150,9 +316,12 @@ CtAnimVariants.prototype.sync=function () {
     }
     Object.keys(this.nav).forEach(function (event) {
         listen(self.app,event,function () {
+            var moving=event==='navigator_walk'||event==='navigator_run';
+            self.routeMotion=moving?{controller:a && a._controller}:null;
+            if(moving)self.releaseFacing(false);
             // A disabled navigation route must also pass through its paired
             // assistant command, even when ordinary group rotation is enabled.
-            self.pending={frame:self.app.frame,base:self.nav[event],target:self.navigationTarget(event),
+            self.pending={frame:self.app.frame,event:event,base:self.nav[event],target:self.navigationTarget(event),
                 controller:a && a._controller};
         });
     });
@@ -170,7 +339,8 @@ CtAnimVariants.prototype.sync=function () {
         if(this.listenEntity!==false)direct(this.entity);
     }
     var event=(this.customEvent||'').trim();
-    if(this.customEnabled && event && !/^(navigator|assistant)_/.test(event)) {
+    if(this.customEnabled && event && !/^(navigator|assistant)_/.test(event) &&
+        !/^(destroy|enable|disable|initialize|postinitialize|start|update|postupdate|prerender|postrender|frameend)$/.test(event)) {
         listen(this.customEntity===false?this.app:this.entity,event,function () {
             var target=(self.customTarget||'').trim();
             if(target)self.playGroup(target);
@@ -198,26 +368,38 @@ CtAnimVariants.prototype.request=function (name,direct) {
     var p=this.pending,a=this.assistant;
     if(p && p.frame===this.app.frame && p.base===name && p.controller===(a && a._controller)) {
         if(p.target && this.available(p.target))return true;
-        this.cancel();
+        this.clearCommands();
+        this.releaseFacing(!this.movingAction(p.base));
         return false;
     }
-    this.cancel();
-    if(this.issued && this.entity.anim)this.entity.anim.resetTrigger(this.issued);
-    this.issued=null;
-    if(!direct && (this.listenController===false || !this.accepts(name)))return false;
-    var target=name==='explain' && (this.explainTarget||'').trim();
-    if(target && (target!=='explain' || !this.groups.explain) && this.available(target))return this.playGroup(target);
-    if(!this.groups[name])return false;
+    this.clearCommands();
+    if(!direct && (this.listenController===false || !this.accepts(name))){
+        this.releaseFacing(!this.movingAction(name));
+        return false;
+    }
     var anim=this.entity.anim,layer=anim && anim.baseLayer;
+    var target=name==='explain' && (this.explainTarget||'').trim();
+    if(!target || !this.available(target))target='';
+    if(!target && !this.groups[name]) {
+        // Tiny only sets a trigger. Older graphs can enter the intro solely via transition().
+        if(name==='start' && layer && !(anim.parameters && anim.parameters.start))return this.playExact(name);
+        // Tiny still owns single-clip triggers. Only follow a permitted point
+        // command if Base actually enters the requested animation.
+        if(!direct && this.faceCamera){
+            if(name!=='idle' && this.available(name))this.requestFacing(name,name);
+            else this.releaseFacing(!this.movingAction(name));
+        }
+        return false;
+    }
     if(a && a._isMoving && (name==='walk'||name==='run') && layer && this.baseOf(layer.activeState)===name)return true;
-    var played=this.playGroup(name);
+    var played=this.playGroup(target||name,name);
     if(played && name==='explain' && anim.getTrigger && !(a && a._isMoving)) {
         // Tiny can leave an arrival trigger queued when a point takes over.
         // Only discard earlier rest poses, never a separate arrival gesture.
         var clips=anim.animationAssets,idle=clips && clips['Base:idle'],stop=clips && clips['Base:stop'];
         if(idle && idle.asset && anim.parameters) {
-            if(anim.parameters.idle && anim.getTrigger('idle'))anim.resetTrigger('idle');
-            if(stop && stop.asset===idle.asset && anim.parameters.stop && anim.getTrigger('stop'))anim.resetTrigger('stop');
+            if(this.issued!=='idle' && anim.parameters.idle && anim.getTrigger('idle'))anim.resetTrigger('idle');
+            if(this.issued!=='stop' && stop && stop.asset===idle.asset && anim.parameters.stop && anim.getTrigger('stop'))anim.resetTrigger('stop');
         }
     }
     return played;
@@ -235,9 +417,9 @@ CtAnimVariants.prototype.getNames=function (key) {
     return this.groups[key]?this.groups[key].slice():this.available(key)?[key]:[];
 };
 
-CtAnimVariants.prototype.playGroup=function (key) {
+CtAnimVariants.prototype.playGroup=function (key,requested) {
     if(!this.enabled || !this.available(key))return false;
-    this.cancel();
+    this.clearCommands();
     var layer=this.entity.anim.baseLayer,list=this.groups[key],name=key;
     if(list) {
         // The graph can return a one-shot variant to idle by itself. Keep
@@ -252,28 +434,26 @@ CtAnimVariants.prototype.playGroup=function (key) {
         name=list[i];
         if(!this.available(name)) {
             name=key;
-            if(key==='explain') {
-                for(var j=1;j<count;j++) {
-                    var next=list[(i+j)%count];
-                    if(next!==layer.activeState && this.available(next)){name=next;break;}
-                }
+            for(var j=1;j<count;j++) {
+                var next=list[(i+j)%count];
+                if(next!==layer.activeState && this.available(next)){name=next;break;}
             }
         }
     }
     var changed=layer.activeState!==name;
-    var played=this.playExact(name);
+    var played=this.playExact(name,requested||key);
     if(played && changed && key==='explain' && list) {
         this.explainLoop={name:name,controller:this.assistant && this.assistant._controller};
     }
     return played;
 };
 
-CtAnimVariants.prototype.playExact=function (name) {
+CtAnimVariants.prototype.playExact=function (name,requested) {
     if(!this.enabled || !this.available(name))return false;
     this.speaking=false;
-    this.cancel();
+    this.clearCommands();
+    this.requestFacing(name,requested||name);
     var anim=this.entity.anim,layer=anim.baseLayer,from=layer.activeState;
-    if(this.issued && this.issued!==name)anim.resetTrigger(this.issued);
     var key=this.parents[name];
     if(key)this.last[key]=this.groups[key].indexOf(name);
     if(from===name)return true;
@@ -289,8 +469,9 @@ CtAnimVariants.prototype.playExact=function (name) {
 };
 
 // Single-frame triggers are consumed in animationUpdate.
-CtAnimVariants.prototype.postUpdate=function () {
+CtAnimVariants.prototype.postUpdate=function (dt) {
     this.issued=null;
+    if(this.facingRequest || this.facingPose)this.updateFacing(dt);
 };
 
 // A point sends one explain command, often before its audio starts. Let the
@@ -319,10 +500,13 @@ CtAnimVariants.prototype.update=function (dt) {
         return;
     }
     if(typeof p.frame==='number' && p.frame===this.app.frame)return;
-    this.cancel();
+    this.clearCommands();
     var a=this.assistant;
-    if(p.controller!==(a && a._controller))return;
-    if(p.target && !this.playGroup(p.target) && this.original && a)this.original.call(a,p.base);
+    if(p.controller!==(a && a._controller)){this.releaseFacing(false);return;}
+    if(!p.target || !this.playGroup(p.target,p.event)){
+        this.releaseFacing(!this.movingAction(p.base));
+        if(p.target && this.original && a)this.original.call(a,p.base);
+    }
 };
 
 // Variant templates own speech transitions here. Existing installations of
@@ -331,14 +515,23 @@ CtAnimVariants.prototype.followSpeech=function (dt) {
     var anim=this.entity.anim,layer=anim && anim.baseLayer;
     if(!layer || !anim.enabled || !anim.playing)return;
     var state=this.baseOf(layer.activeState);
-    var player=this.entity.audioPlayer,slot=player && player.getSlot((this.speechSlot||'').trim()||'assistant');
-    if(!slot || !slot.isPlaying || slot.isPaused) {
+    var channel=(this.speechSlot||'').trim()||'assistant';
+    var player=this.entity.audioPlayer,slot=player && player.getSlot(channel);
+    // Tiny's lip-sync path can use a PlayCanvas Sound slot instead of audioPlayer.
+    var sound=this.entity.sound,track=sound && sound.enabled!==false && sound.slot && sound.slot(channel);
+    var lip=this.entity.script.sdsLipSync,lipActive=lip && lip.enabled!==false &&
+        (lip.slotName||'assistant')===channel && lip.isPlaying===true;
+    var paused=(slot && slot.isPaused) || (track && track.isPaused);
+    var playing=(slot && slot.isPlaying && !slot.isPaused) || (track && track.isPlaying && !track.isPaused) ||
+        (lipActive && !paused);
+    if(!playing) {
         if(!this.speaking)return;
         if(state!=='explain') {this.speaking=false;return;}
         this.quiet+=dt;
-        if(this.quiet>=(this.releaseDelay==null?0.12:Math.max(0,this.releaseDelay)) || (slot && slot.isPaused)) {
+        if(this.quiet>=(this.releaseDelay==null?0.12:Math.max(0,this.releaseDelay)) || paused) {
             this.speaking=false;
             if(!this.bound || !this.playGroup('idle'))anim.setTrigger('idle',true);
+            this.releaseFacing(true);
         }
         return;
     }

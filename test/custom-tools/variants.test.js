@@ -20,6 +20,17 @@ test('中文动作名区分整组与单段，隐藏内部文件编号，保留�
 
 const make=(...names)=>mapping(names.map((name,i)=>({name,id:1+i})));
 const sample=()=>({rows:make('idle','Idle_2','idle_1','walk','Walk-1','run','talk','talk_1','start','start2'),params:defaults});
+test('重新打开生成的角色时能识别与默认同值的手动切入和整组过渡',()=>{
+  const s={...sample(),blend:.25,pairs:[{from:'walk',to:'idle',time:.25},{from:'run',to:'walk',time:.25,automatic:true}]};
+  s.rows.find(r=>r.key==='run').blend=.25;
+  const attrs=components(s,12,'model',()=>({})).script.scripts.ctAnimVariants.attributes;
+  const timing=JSON.parse(attrs.rulesV1).timing;
+  expect(timing.blend).toBe(.25);
+  expect(timing.rows).toEqual(['run']);
+  expect(timing.pairs).toHaveLength(6);
+  expect(timing.pairs).toContain('walk_1>idle_2');
+  expect(timing.pairs).not.toContain('run>walk');
+});
 test('编号排序，别名、FBX、重复候选和无主片段的组',()=>{
   const rows=mapping([{name:'Scene',fbx:'idle_10',id:1},{name:'idle',id:2},{name:'idel_2',id:3},
     {name:'talk3.glb',id:4},{name:'talk1.glb',id:5},{name:'talk2.glb',id:6},
@@ -178,6 +189,40 @@ test('讲解跳过缺失的片段，仅剩主动作时交给状态机自身循�
   expect(log).toEqual(['explain','explain3','explain']);
   expect(v.explainLoop).toBeNull();
 });
+test('其它动作组也跳过未绑定的中间片段，保留顺序轮换',()=>{
+  const {v,log}=fixture();
+  v.entity.anim.animationAssets={'Base:idle':{asset:1},'Base:idle_1':{asset:null},'Base:idle_2':{asset:3}};
+  for(let i=0;i<4;i++)v.playGroup('idle');
+  expect(log).toEqual(['idle_2','idle','idle_2','idle']);
+});
+test('无 start Trigger 的角色接收助手入场点播，禁用接管时仍交给原助手',()=>{
+  const {v,a,layer,log}=fixture({rows:make('idle','start','talk'),variantMode:'on'});
+  v.entity.anim.parameters={idle:{},explain:{}};
+  layer.transition=(name,seconds)=>log.push([name,seconds]);
+  a.playAnim('start');
+  v.listenController=false;a.playAnim('start');
+  expect(log).toEqual([['start',0],'host:start']);
+});
+test('指定讲解片段同样取消已排队的休息动作，不能清掉新指定的动作',()=>{
+  const {v,a}=fixture(),queued=new Set(['idle','stop']);
+  Object.assign(v.entity.anim,{
+    animationAssets:{'Base:idle':{asset:1},'Base:stop':{asset:1},'Base:explain_1':{asset:3}},
+    parameters:{idle:{},stop:{}},getTrigger:key=>queued.has(key),resetTrigger:key=>queued.delete(key),
+    setTrigger:key=>queued.add(key)
+  });
+  v.explainTarget='explain_1';a.playAnim('explain');
+  expect([...queued]).toEqual(['explain_1']);
+  v.explainTarget='stop';a.playAnim('explain');
+  expect([...queued]).toEqual(['stop']);
+});
+test('未被消费的同帧动作在导航重置时撤销',()=>{
+  const {v,a,app}=fixture(),queued=new Set();
+  v.entity.anim.setTrigger=key=>queued.add(key);
+  v.entity.anim.resetTrigger=key=>queued.delete(key);
+  a.playAnim('explain');expect(queued.has('explain')).toBe(true);
+  app.fire('navigator_reset');
+  expect(queued.size).toBe(0);
+});
 
 test('指定编号、导航接管、换控制器和外部切换均停止讲解轮换',()=>{
   for(const interrupt of [
@@ -267,6 +312,22 @@ test('语音设置独立于事件总开关，支持指定音槽、零延迟及�
   expect(layer.activeState).toBe('explain');v.update(.11);expect(layer.activeState).toBe('idle');
   v.playExact('explain');v.update(.5);expect(layer.activeState).toBe('explain');
 });
+test('同名 LipSync 和 Sound 模式自动讲解，暂停、错槽或关闭脚本时不误播',()=>{
+  const {v,layer,log}=fixture({variantMode:'off'});
+  const sound={isPlaying:false,isPaused:false},audio={isPlaying:false};
+  const lip=v.entity.script.sdsLipSync={slotName:'guide',isPlaying:true,enabled:true};
+  v.entity.audioPlayer={getSlot:()=>audio};
+  v.entity.sound={slot:n=>n==='guide'?sound:null};
+  v.entity.anim.animationAssets={'Base:idle':{asset:1},'Base:explain':{asset:2}};
+  Object.assign(v,{autoExplain:true,speechSlot:'other',releaseDelay:.2});
+  v.update(.01);expect(layer.activeState).toBe('idle');
+  v.speechSlot='guide';lip.enabled=false;v.update(.01);expect(layer.activeState).toBe('idle');
+  lip.enabled=true;v.update(.01);expect(layer.activeState).toBe('explain');
+  sound.isPaused=true;v.update(.01);expect(layer.activeState).toBe('idle');
+  sound.isPaused=false;lip.isPlaying=false;sound.isPlaying=true;v.update(.01);
+  sound.isPlaying=false;v.update(.3);
+  expect(log).toEqual(['explain','idle','explain','idle']);
+});
 
 test('Inspector 与模板元数据一致，每项带说明，事件配置能往返',()=>{
   const attrs={};
@@ -302,6 +363,19 @@ test('入场排序与状态机下拉只包含本模型 Base 层的有效绑定',
   expect(graphOptions(graph)).toEqual([]);
 });
 
+test('面向相机默认关闭，生成保留用户值，关闭动作接管时摘要不显示面向相机',()=>{
+  const s={...sample(),variantMode:'on',eventOptions:{...eventDefaults}};
+  const read=()=>components(s,12,'model',()=>({})).script.scripts.ctAnimVariants.attributes;
+  expect(read().faceCamera).toBe(false);
+  expect(captions.faceCamera).toMatchObject({title:'接管动作时面向相机',type:'boolean',default:false,visibleif:'overrideEnabled'});
+  s.eventOptions.faceCamera=true;
+  expect(read().faceCamera).toBe(true);
+  expect(sectionSummary('overrideEnabled',read())).toContain('面向相机');
+  s.variantMode='off';
+  expect(read()).toMatchObject({overrideEnabled:false,faceCamera:true});
+  expect(sectionSummary('overrideEnabled',read())).not.toContain('面向相机');
+});
+
 test('分区摘要体现来源、筛选与导航开关，说明不改变配置',()=>{
   const attrs=Object.freeze({receiveWait:false,listenApp:false,assistantActions:'idle,explain,idle',overrideEnabled:true});
   expect(sectionSummary('receiveStart',attrs)).toContain('5 / 6');
@@ -310,3 +384,14 @@ test('分区摘要体现来源、筛选与导航开关，说明不改变配置',
   expect(sectionSummary('receiveAssistant',{...attrs,receiveAssistant:false})).toBe('沿用原助手');
 });
 import {actionLabel,captions,interactionHint} from '../../plugins/custom-tools/src/animation-names.js';
+
+test('互动名称在创建、Inspector 提示和实际运行时一致排除帧循环及系统事件',()=>{
+  const {v,app}=fixture();
+  for(const name of ['update','destroy','prerender','navigator_walk','assistant_playAnim']){
+    const eventOptions={customEnabled:true,customTarget:'idle',customEntity:false,customEvent:name};
+    expect(eventErrors({...sample(),variantMode:'on',eventOptions})).toHaveLength(1);
+    expect(interactionHint(eventOptions)).toContain('系统保留');
+    Object.assign(v,eventOptions);v.sync();
+    expect(app.handlers.filter(h=>h.event===name)).toHaveLength(name.includes('_')?1:0);
+  }
+});

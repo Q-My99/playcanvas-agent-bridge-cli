@@ -1,3 +1,4 @@
+import {reservedInteraction} from './animation-names.js';
 export const BASE = ['start','idle','walk','run','explain','stop'];
 export const NAV = {
   navigator_start:'start',navigator_wait:'idle',navigator_walk:'walk',navigator_run:'run',
@@ -83,6 +84,7 @@ export function variantPlan(s) {
 }
 
 export const eventDefaults={
+  faceCamera:false,
   receiveAssistant:true,listenController:true,listenApp:true,listenEntity:true,
   assistantActions:'',explainTarget:'',customEnabled:false,customEvent:'',customEntity:true,customTarget:'',
   speechSlot:'assistant',releaseDelay:0.12
@@ -97,7 +99,7 @@ export function eventErrors(s) {
       issues.push('原来的讲解动作已移除，请重新选择');
     if(options.customEnabled) {
       const event=options.customEvent?.trim();
-      if(!event || /^(navigator|assistant)_/.test(event))issues.push('请填写项目已有的互动名称，不能以 navigator_ 或 assistant_ 开头');
+      if(!event || reservedInteraction(event))issues.push('请填写项目已有的互动名称，避免引擎生命周期事件及 navigator_ 或 assistant_ 前缀');
       if(!options.customTarget || !keyExists(options.customTarget))issues.push('请选择互动时要播放的动作');
     }
   }
@@ -106,7 +108,7 @@ export function eventErrors(s) {
   return issues;
 }
 
-export function variantAttributes(s) {
+export function variantAttributes(s,timing) {
   const {groups,events,enabled}=variantPlan(s);
   const startTime=s.rows.find(row=>row.key==='start')?.blend??s.blend??0;
   const options={...eventDefaults,...s.eventOptions};
@@ -116,5 +118,5 @@ export function variantAttributes(s) {
     options['receive'+suffix]=events[event]!=='' && (!enabled || !!events[event]);
     options['target'+suffix]=events[event]||base;
   }
-  return {...options,overrideEnabled:enabled,randomize:s.variantOrder==='random',rulesV1:JSON.stringify({groups,events,startTime})};
+  return {...options,overrideEnabled:enabled,randomize:s.variantOrder==='random',rulesV1:JSON.stringify({groups,events,startTime,timing})};
 }

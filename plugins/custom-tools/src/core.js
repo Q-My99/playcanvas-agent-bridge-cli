@@ -1,6 +1,6 @@
 import { pinyin } from 'pinyin-pro';
 import {actionName} from './animation-names.js';
-import {decisions} from './conflicts.js';
+import {decisions,keepsId} from './conflicts.js';
 import {advanced,DRIVER,modeOf} from './mouth.js';
 import {workflowErrors,canExplain} from './workflow.js';
 
@@ -48,16 +48,28 @@ export const validName = name => /^[A-Za-z0-9]+$/.test(name);
 const clean = value => String(value).trim().replace(/^[“"']+|[”"']+$/g, '').replace(/\.(glb|fbx|gltf)$/i, '').trim();
 const lower = value => clean(value).toLowerCase();
 
+export const isPropSource=name=>/^CTAnimationFix_\d+_[a-f0-9]{12}\.glb$/i.test(name||'');
 export function catalog(all, id) {
   const folder = all.find(x => x.id === id && x.type === 'folder');
   if (!folder) throw Error('请选择当前工程中的 Assets 文件夹');
   // Generated derivatives must not change the next source or animation match.
-  const reserved=new Set(all.filter(x=>x.type==='folder' && ['CTJawFree','CTMorphNormals'].includes(x.name)).map(x=>x.id));
-  if (reserved.has(id) || folder.path.some(i=>reserved.has(i))) throw Error('请选择原始角色目录，不要选择 CTJawFree 或 CTMorphNormals 副本目录');
+  const copies=new Set(all.filter(x=>x.type==='folder' && x.name==='CTAnimationFix').map(x=>x.id));
+  const reserved=new Set(all.filter(x=>x.type==='folder' && /^(CTJawFree|CTMorphNormals|CTAnimationFix)$/i.test(x.name)).map(x=>x.id));
+  if (reserved.has(id) || folder.path.some(i=>reserved.has(i))) throw Error('请选择原始角色目录，不要选择 CTJawFree、CTMorphNormals 或 CTAnimationFix 副本目录');
   const items = all.filter(x => x.path.includes(id) && !x.path.some(i=>reserved.has(i)));
   const byId = new Map(all.map(x => [x.id,x]));
   const models = items.filter(x => x.type === 'model');
-  const clips = items.filter(x => x.type === 'animation');
+  // Moving a generated copy out of its folder must not make it eligible for
+  // automatic matching, even when its verification tag is obsolete.
+  const propSource=x=>isPropSource(byId.get(Number(x.source))?.name);
+  const clips = items.filter(x => x.type === 'animation'&&!x.propCopy&&!propSource(x));
+  // These clips are opt-in alternatives. Never let imports change mapping(clips).
+  const propClips=all.filter(x=>{
+    if(x.type!=='animation'||!x.propFor?.length||!x.path.includes(id))return false;
+    const source=byId.get(Number(x.source));
+    return source?.type==='scene' && source.path.includes(id) && x.path.some(i=>copies.has(i)&&source.path.includes(i)) &&
+      propSource(x);
+  });
   for (const x of [...models,...clips]) {
     const source=byId.get(Number(x.source));
     const file=source?.name || [...x.path].reverse().map(i=>byId.get(i)?.name).find(n=>/\.fbx$/i.test(n));
@@ -70,7 +82,9 @@ export function catalog(all, id) {
   const pick = matched.length ? matched : common.length ? common : idleModels.length?idleModels:models;
   const model = pick.length === 1 ? pick[0] : null;
   const role = matched.length === 1 ? clean(matched[0].name) : clean(folder.name);
-  const animation = items.find(x => x.type === 'folder' && x.path.at(-1) === id && lower(x.name) === 'animation');
+  const animations=items.filter(x=>x.type==='folder' && x.path.at(-1)===id && x.name.toLowerCase()==='animation');
+  if(animations.length>1)throw Error('存在多个同名 Animation 子目录，请先整理目录');
+  const animation=animations[0];
   const targets=items.filter(x=>x.path.at(-1)===id && x.name.toLowerCase()===TEMPLATE_DIR);
   const folders=targets.filter(x=>x.type==='folder');
   if (folders.length>1) throw Error('存在多个同名 template 子目录，请先整理目录');
@@ -79,7 +93,7 @@ export function catalog(all, id) {
   function path(x) {
     return [...x.path.map(i => byId.get(i)?.name || i), x.name].join('/');
   }
-  return {folder,models,clips,role,model,templateFolder,graphFolder:animation || folder,byId,path};
+  return {folder,models,clips,propClips,role,model,templateFolder,graphFolder:animation || folder,byId,path};
 }
 
 export function resolveRows(rows) {
@@ -112,7 +126,11 @@ export function check(s) {
   for (const r of resolveRows(s.rows)) {
     if (!/^[\p{L}\p{N}_-]+$/u.test(r.key) || keys.has(r.key)) errors.push(!r.key?'请给新增的动作起名，例如「挥手」':keys.has(r.key)?'动作名重复或已被占用，请换个名称 '+r.key:'动作名请使用中文、字母、数字、下划线或短横线 '+r.key);
     keys.add(r.key);
-    if (!c.clips.some(x => x.id === r.id)) errors.push((actionName(r.key)||'新动作') + (r.ambiguous ? ' 匹配了多段动画，请选一段' : ' 缺少动画'));
+    if (!c.clips.some(x => x.id === r.id) && !c.propClips?.some(x=>x.id===r.id && x.propFor.includes(s.modelId))) {
+      const reason=c.byId.get(r.id)?.propCopy?' 道具副本验证已失效，请使用原动画重新检测':
+        r.ambiguous?' 匹配了多段动画，请选一段':' 缺少动画';
+      errors.push((actionName(r.key)||'新动作')+reason);
+    }
     else if (r.fallback) warnings.push(actionName(r.key) + ' 借用待机动画');
     else if (r.alias) warnings.push(actionName(r.key) + ' 按别名匹配');
   }
@@ -143,18 +161,24 @@ export function check(s) {
     if (!Number.isFinite(value) || (!['pitch','yaw','roll'].includes(key) && value < 0) || (key === 'scale' && !value))
       errors.push('参数无效 ' + key);
   }
+  const occupied=[];
   for (const x of c.byId.values()) {
     if (x.type==='template' && x.path.at(-1)===c.folder.id && x.name.toLowerCase()===s.name.toLowerCase()) {
       warnings.push('原目录的旧模板 #'+x.id+' 保留，输出到 '+(c.templateFolder?.name||TEMPLATE_DIR)+' 子目录');
     }
-    if (x.type === 'template' && c.templateFolder && x.path.at(-1) === c.templateFolder.id && x.name.toLowerCase() === s.name.toLowerCase()) {
-      conflicts.push(x);
+    if (c.templateFolder && x.path.at(-1)===c.templateFolder.id && x.name.toLowerCase()===s.name.toLowerCase()) {
+      if(x.type==='template')conflicts.push(x);else occupied.push([x,'template']);
     }
-    if (x.type === 'animstategraph' && x.path.at(-1) === c.graphFolder.id && x.name.toLowerCase() === graphName(s).toLowerCase()) {
-      conflicts.push(x);
+    if (x.path.at(-1)===c.graphFolder.id && x.name.toLowerCase()===graphName(s).toLowerCase()) {
+      if(x.type==='animstategraph')conflicts.push(x);else occupied.push([x,'animstategraph']);
     }
   }
   const decision=decisions(s,conflicts);
+  for(const [asset,type] of occupied){
+    // A retained ID is updated in place. A new upload needs a free name.
+    if(!decision.plan.some(p=>p.asset.type===type && keepsId(p.action)))
+      errors.push('输出名称 '+asset.name+' 已被 '+asset.type+' #'+asset.id+' 占用，请检查目录');
+  }
   errors.push(...decision.errors);
   return {errors,warnings,conflicts,plan:decision.plan};
 }
@@ -218,7 +242,13 @@ export function components(s,graphId,guid,getDefault) {
   if (policy.blink) scripts.blinkEyes=script({
     rightEyeMorphName:'eyeBlinkRight',leftEyeMorphName:'eyeBlinkLeft',blinkDelay:4,blinkDuration:0.1,blinkLoop:4
   });
-  scripts.ctAnimVariants=script({...variantAttributes(s),autoExplain:policy.autoExplain});
+  // A state graph flattens inherited and manually pinned times. Keep only
+  // the distinction in the existing rules so edits can recover it later.
+  const manual=(s.pairs||[]).filter(p=>!p.automatic);
+  const timing={blend:s.blend??0,rows:s.rows.filter(r=>r.blend!=null).map(r=>r.key),
+    pairs:Object.keys(transitionTable(s.rows,s.blend,manual).edges)};
+  scripts.ctAnimVariants=script({...variantAttributes(s,timing),autoExplain:policy.autoExplain});
+  if(s.legacyVariants)delete scripts.ctAnimVariants.attributes.faceCamera;
   if (policy.sound) {
     const sound = getDefault('sound');
     data.sound = {...sound,positional:false,enabled:true,slots:{1:{...sound.slots?.[1],name:'assistant',autoPlay:false,loop:false}}};

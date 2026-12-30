@@ -5,12 +5,14 @@ import css from './anim-inspector.css' with {type:'text'};
 
 const path='components.script.scripts.ctAnimVariants.attributes.';
 const sections=[
-  ['播放设置',['overrideEnabled','randomize']],
+  ['播放设置',['overrideEnabled','randomize','faceCamera']],
   ['导航动作',Object.keys(NAV).flatMap(event=>['receive'+navSuffix(event),'target'+navSuffix(event)])],
   ['动作点播',['receiveAssistant','listenController','listenApp','listenEntity','assistantActions','explainTarget']],
   ['互动动作',['customEnabled','customEvent','customEntity','customTarget']],
   ['语音联动',['autoExplain','speechSlot','releaseDelay']]
 ];
+const fieldsOf=(inspector,keys)=>keys.map(key=>[key,inspector.getField(path+key)])
+  .filter(([,field])=>field?.dom && field.dom.parentNode===field.parent?.dom);
 
 // Graph states are per model, while classic script metadata is project-wide.
 // Keep the original attribute and binding so overrides and history still work.
@@ -37,7 +39,11 @@ function controlFor(field,key,title) {
   const commit=value=>{
     if(writable() && value!==field.value)field.value=value;
   };
-  if(!multi)control.onchange=()=>commit(control.value);
+  if(!multi){
+    // Let the Editor's global mousedown handler allow native select popups.
+    control.classList.add('selectable');
+    control.onchange=()=>commit(control.value);
+  }
   control.addEventListener('keydown',e=>e.stopPropagation());
   const blank=key==='customTarget'?'请选择互动动作':key==='explainTarget'?'沿用讲解动作':'沿用创建时的设置';
   let signature;
@@ -57,18 +63,21 @@ function controlFor(field,key,title) {
       }
       control.add(new Option(blank,''));
       control.value=value;
-      control.disabled=!writable() || !names.length;
+      // Allow clearing an obsolete override even when no clips remain.
+      control.disabled=!writable() || (!names.length && !value);
       control.classList.toggle('custom-tools-unbound',!!value&&!names.includes(value));
       control.title=names.length?captions[key].description:'请先为当前角色添加动画';
       return;
     }
     const summary=document.createElement('summary');
+    summary.classList.add('selectable');
     const selected=new Set(value.split(/[\s,，、]+/).filter(Boolean));
     summary.textContent=selected.size?[...selected].map(display).join('、'):'全部动作';
     summary.title=captions[key].description;
     control.append(summary);
     for(const name of new Set([...names,...selected])) {
       const row=document.createElement('label'),check=document.createElement('input');
+      row.classList.add('selectable');
       check.type='checkbox';check.checked=selected.has(name);check.disabled=!writable();
       check.onchange=()=>{
         if(check.checked)selected.add(name);else selected.delete(name);
@@ -80,16 +89,16 @@ function controlFor(field,key,title) {
   }
   field.dom.classList.add('custom-tools-anim-original');
   field.dom.after(control);
-  return {refresh,dispose(){
+  return {refresh,current:()=>control.parentNode===field.dom?.parentNode,dispose(){
     control.remove();
     field.dom?.classList.remove('custom-tools-anim-original');
   }};
 }
 
 function decorate(panel,entity,assets) {
-  const inspector=panel._attributesInspector,controls=[],summaries=[],cleanup=[],graphListeners=[];
+  const inspector=panel._attributesInspector,controls=[],summaries=[],cleanup=[],graphListeners=[],clipListeners=[];
   let graph,disposed=false,queued=false;
-  const tracked=[];
+  const tracked=new Map();
   const listen=(emitter,event,fn,list=cleanup)=>{
     const handle=emitter?.on?.(event,fn);
     if(handle?.unbind)list.push(()=>handle.unbind());
@@ -110,15 +119,22 @@ function decorate(panel,entity,assets) {
       for(const type of ['set','unset','insert','remove','move'])listen(graph?.observer||graph,'*:'+type,schedule,graphListeners);
     }
     const bindings=entity.get('components.anim.animationAssets')||{};
-    const names=graphOptions(graph?.get('data'),bindings);
+    const candidates=id && !graph?[]:graphOptions(graph?.get('data'),bindings);
     const attrs=inspector.value||entity.get(path.slice(0,-1))||{};
     let groups={};
     try{groups=JSON.parse(attrs.rulesV1||'{}')?.groups||{};}catch{}
-    const labels=new Map(names.map(name=>{
+    clear(clipListeners);
+    const labels=new Map(),watched=new Set();
+    for(const name of candidates){
       const item=assets.get(Number(bindings['Base:'+name].asset));
-      const clip=item?.get('type')==='animation'?item.get('name'):'';
-      return [name,actionLabel(name,groups,clip)];
-    }));
+      if(item?.get('type')!=='animation')continue;
+      labels.set(name,actionLabel(name,groups,item.get('name')));
+      if(!watched.has(item)){
+        watched.add(item);
+        listen(item.observer||item,'name:set',schedule,clipListeners);
+      }
+    }
+    const names=[...labels.keys()];
     for(const c of controls)c.refresh(names,labels);
     const delayRow=inspector.getField(path+'releaseDelay')?.parent.dom;
     delayRow?.classList.toggle('custom-tools-anim-inactive',attrs.autoExplain===false);
@@ -134,8 +150,7 @@ function decorate(panel,entity,assets) {
   }
   let order=1;
   for(const [title,keys] of sections) {
-    const fields=keys.map(key=>[key,inspector.getField(path+key)])
-      .filter(([,field])=>field?.dom && field.dom.parentNode===field.parent?.dom);
+    const fields=fieldsOf(inspector,keys);
     if(!fields.length)continue;
     const first=fields[0][1].parent.dom;
     const bar=document.createElement('div'),header=document.createElement('button'),caption=document.createElement('span');
@@ -148,7 +163,7 @@ function decorate(panel,entity,assets) {
     bar.append(header,help.button,help.guide);first.before(bar);
     const rows=[];
     for(const [key,field] of fields) {
-      tracked.push([key,field.dom]);
+      tracked.set(key,field.dom);
       const row=field.parent.dom,prior=row.style.order;
       const meta=captions[key];
       // Preserve the native PCUI label, clipboard buttons, history and original field bindings.
@@ -194,10 +209,13 @@ function decorate(panel,entity,assets) {
   for(const type of ['set','unset','insert','remove'])listen(entity,'*:'+type,changed);
   for(const type of ['add','remove'])listen(assets,type,schedule);
   refresh();
-  // Script re-parsing can replace the native fields without recreating the Inspector object.
-  return {inspector,entity,current:()=>tracked.every(([key,dom])=>
-    dom.isConnected&&inspector.getField(path+key)?.dom===dom),
-    dispose(){disposed=true;clear(graphListeners);clear(cleanup);}};
+  // Script parsing can add fields late or rebuild a row without replacing
+  // the inspector. Watch for new fields as well as detached/replaced ones.
+  return {inspector,entity,current:()=>{
+    const fields=sections.flatMap(([,keys])=>fieldsOf(inspector,keys));
+    return fields.length===tracked.size && fields.every(([key,field])=>tracked.get(key)===field.dom) &&
+      controls.every(c=>c.current());
+  },dispose(){disposed=true;clear(graphListeners);clear(clipListeners);clear(cleanup);}};
 }
 
 export function mountAnimInspector(editor,plugin) {

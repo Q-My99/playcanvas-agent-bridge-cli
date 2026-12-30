@@ -273,11 +273,43 @@ Assets to inspect the model, animations and facial tracks. Generation uses the c
 branch and scene. The project must provide the Tiny Runtime scripts for the chosen workflow.
 Every generated character includes ctAnimVariants. Select one Model to see collapsible settings and targets from its Base graph, starting with the intro state. Enable event overrides in the Model inspector to select individual navigation events, filter assistant commands, or bind a custom event. Open section help to compare navigation overrides with direct assistant commands and see examples. The animation panel can create transitions in both directions between all assigned clips using the default blend time.
 The optional standard BlinkEyes helper uses the host Tween runtime and the first morph instance. Open the dependency panel to compare duplicate script registrations, review scene and template references, or import a trusted team runtime. Generation installs missing bundled helpers. Changes to existing scripts require a separate review.
-Choose **Custom → 构建测试场景** to open a reusable TestScene. Select a character first or drag templates under TinyAppRoot, then use Launch to test navigation, animation blends, speech and facial morphs. Choose a project recording, a CORS-enabled audio URL or a temporary local file. Face controls preview changes live. **应用到测试角色** writes changed parameters to the selected test instance through the matching Editor on the same branch. It leaves the template unchanged.
+
+The first **Custom** menu item, **工程依赖注入**, opens a standalone panel with separate dependency lists for character generation, animation editing and the digital human test scene. Checks are read-only. Repair installs the selected tool's missing dependencies and organizes recognized project-wide tool scripts under `Scripts/Tools/` and text backups under `Scripts/Tools/Backups/`, keeping their original asset IDs. Use **归类已有资源** to organize files when all required scripts are present.
+
+Choose **一键注入全部更新** to review all three tools together. The count includes each shared script once. Confirm once to install missing required helpers, repair recognized registrations and update known plugin releases in place. The plugin verifies all text backups before overwriting any script. Team runtimes, custom implementations and duplicate registrations stay under separate review. Unused optional helpers are left uninstalled.
+
+Choose **Custom → 构建数字人测试场景** to open a reusable TestScene. Select a character first or drag templates under TinyAppRoot, then use Launch to test navigation, animation blends, speech and facial morphs. Choose a project recording, a CORS-enabled audio URL or a temporary local file. Face controls preview changes live. **应用到测试角色** writes changed parameters to the selected test instance through the matching Editor on the same branch. It leaves the template unchanged.
+Choose **自选** in TestScene Launch to test navigation overrides, assistant commands and custom interactions. Compare the expected action with the observed Base state and animation ID. Stop to discard temporary overrides. Building from a selected scene instance refreshes the matching test actor's animation bindings and event settings while keeping face tuning and audio.
+The test camera fits visible model meshes to the available viewport and uses eye meshes or skinned head bounds for a close-up. Recheck duplicate script registrations and asset names before generating. If the model, output folder or selected conflict target changes, rescan and review the updated choices.
+
+For **Delete and recreate**, Custom Tools checks other scenes before showing the confirmation. A blocked deletion lists the scene and matching template or state graph IDs. To update the same character, use **Keep old copy** on both assets to preserve their IDs and save backups. Changing the selection still requires confirmation.
+
+When an in-place template update requires a new scene instance, Custom Tools waits for the template save before instantiation. It checks the instance's animation and script settings and names the first mismatched script field if validation fails.
+In **动画设置**, assign clips, add custom actions and configure playback at the top. Review **动画轨道检查 · 道具残留** next, then set default and per-action transition times in **动画过渡设置** at the bottom.
+
+To fine-tune an existing character, select its root, Model or Template and open **Custom → 数字人动画微调**. This reads existing clips, custom actions, playback rules and directional transitions. Edit a single transition at the intersection of the source row and destination column, then review and save in place. Timing, speed and loop settings affect all users of the state graph.
+
+When syncing an instance to its template, other linked instances follow changes only for fields matching the previous template values. Each navigation switch and its target are compared together.
+
+Generation and fine-tuning check template mappings, clip references and concurrent edits. When rebuilding TestScene from a scene instance, the plugin remaps bone references and synchronizes the mouth curves associated with the selected actions. If multiple test instances use the same template, select the intended instance in TestScene.
+
+For an older instance missing animation bindings, use **从模板补齐** to fill the draft from matching template slots when their references can be verified. Review the draft before saving.
+
+With custom action playback enabled, turn on **接管动作时面向相机** to smoothly face the camera during stationary actions. Walking and running keep their route heading. The option defaults to off. In TestScene, use **自选** to try it temporarily without saving the setting.
+
+In existing projects, review the references for `ctAnimVariants` and `ctHumanTest` under **工程依赖注入**. Use **备份升级** to keep the current asset IDs, or select the matching standalone files with **导入或升级脚本…**. Identical releases are reused and duplicate registrations require review. Use the assembled TestScene script and launch again after upgrading.
+
+The dependency panel separates updates required to build TestScene from optional animation features. Select **查看测试台更新** in the build notice to review a backup and in-place update, then retry the build without regenerating the character.
+
+Backup verification supports redirected text downloads on self-hosted deployments. When retrying an upgrade, the plugin can reuse a matching backup in the new backup folder or the original location after verifying the full contents against the current script.
+
+The prop check flags props that may stay visible when an action is interrupted. The check is advisory. Select individual issues and click **生成修复副本** to create separate GLB copies, then choose a verified copy manually in the animation dropdown above. Character generation never starts prop repair or switches clips automatically.
+
+Repair verification covers the model ID and the file revisions of both the model and the repaired clip. If either file changes or the copy lacks a model revision, select the original clip, check it again and regenerate the repair before assigning the copy.
 In **讲解 → 持续测试讲解循环**, one silent `explain` command starts the group. The panel shows the last four actual Base states and the number of switches. Stop to return to idle. **播放讲解** uses the same display with audio. Existing projects need the updated `ctHumanTest.js` and `ctAnimVariants.js`.
 Under **角色与模型 → 修复异常表情法线**, the plugin checks GLB eye and jaw morphs for unexpected shading changes across the body. Opt in to bind a repaired model during generation, or click **单独生成副本** to save a copy under `CTMorphNormals` without changing the scene or template.
 Generation enables preload on the character model, its mapped materials and their 2D textures. This keeps placeholder textures out of the first frame. For existing characters, use **角色与模型 → 首帧预加载 → 补齐预加载** and rebuild the TinyApp. Shared assets use the same preload flag across the project.
-See the [plugin guide](plugins/custom-tools/README.md) for prerequisites and build instructions.
+See the [Chinese user guide](plugins/custom-tools/USAGE.md) for the four tools, the [plugin README](plugins/custom-tools/README.md) for installation and the [maintenance guide](plugins/custom-tools/AGENTS.md) for development and testing.
 
 ### Local Editor frontend
 

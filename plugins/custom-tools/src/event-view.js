@@ -24,13 +24,13 @@ export function eventView(el,option,refresh) {
   }
   function render(s) {
     controls.clear();
-    for(const box of [el.eventSources,el.customFields,el.speechFields,el.navRows])box.replaceChildren();
+    for(const box of [el.facingFields,el.eventSources,el.customFields,el.speechFields,el.navRows])box.replaceChildren();
     const values=s.eventOptions;
     const {groups}=variantPlan(s);
     const display=name=>actionLabel(name,groups);
     for(const [key,title,hint,placeholder] of fields) {
       const custom=key.startsWith('custom'),speech=key==='speechSlot'||key==='releaseDelay';
-      const section=speech?el.speechFields:custom?el.customFields:el.eventSources;
+      const section=key==='faceCamera'?el.facingFields:speech?el.speechFields:custom?el.customFields:el.eventSources;
       if(key==='assistantActions') {
         const box=document.createElement('fieldset'),legend=document.createElement('legend'),help=document.createElement('small');
         box.className='ct-action-filter';legend.textContent=title;help.textContent=hint;
@@ -95,6 +95,13 @@ export function eventView(el,option,refresh) {
       else if(label.parentElement===el.eventSources)label.hidden=key!=='receiveAssistant'&&!options.receiveAssistant;
     }
     const plan=variantPlan(s);
+    const facing=controls.get('faceCamera');
+    if(facing){
+      const input=facing.querySelector('input'),hint=facing.querySelector('small');
+      input.disabled=!plan.enabled;
+      const activate=el.variantMode?'选择「手动设置」或启用多段轮换':'开启「自定义动作播放」';
+      hint.textContent=plan.enabled?input.title:activate+'后可设置。行走和跑步时保持移动方向。';
+    }
     for(const [i,event] of Object.keys(NAV).entries()) {
       const sel=el.navRows.children[i]?.querySelector('select');
       if(sel)sel.options[0].textContent='默认 · '+(s.variantMode==='auto'&&!plan.groups[NAV[event]]?'沿用原动作':actionLabel(NAV[event],plan.groups));
